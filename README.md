@@ -44,8 +44,14 @@ theme, the open tabs (project, query, range) and the last 40 queries.
 - **Time fields**: a field holding a time gets a clock button that offers ranges around it (±1 s … ±1 h, or only
   before or after; a typed `30s`, `-10m`, `+2h` works too) and writes the chosen one into the query in place of the
   field's earlier range. A field holding a date gets that day.
-- **Quota**: the status bar counts the read requests the window sent to Logging in the last minute against the default
-  60 per minute (what other programs use of the same quota is not counted), and turns red when Logging refuses one.
+- **Quota**: requests use the quota of the project that is read (`x-goog-user-project`), not the quota of gcloud's
+  own OAuth client, which every gcloud user shares; the account needs `serviceusage.services.use` on the project.
+  The status bar counts the read requests the window sent with the open tab's project in the last minute against its
+  limit (60 until Logging tells another), and turns red when Logging refuses one; it only shows, nothing waits for it.
+  A request refused for quota is sent again by itself after 2, 4, 8, 16, then every 30 seconds; after any other
+  failure paging stops until asked.
+- **Page size**: the status bar's **300 per request** sets how many entries one request asks for (100, 300, 500,
+  1000, or a typed number up to 1000, the most the API allows). Larger pages use less of the read quota.
 - **Timeline**: a histogram of the loaded entries, with a frame around the part the list is scrolled to. A bucket
   tells its time and its counts by severity; a click scrolls the list to it, a ⌘-click zooms the query to it. The
   buttons beside it zoom the range in and out and move to the range before or after. Hidden and shown with ⇧⌘H or the

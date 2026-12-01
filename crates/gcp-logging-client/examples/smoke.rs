@@ -30,7 +30,7 @@ async fn smoke(project: Option<String>) {
         let Some(project) = &project else { continue };
         let since = (chrono::Utc::now() - chrono::Duration::minutes(5)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
         let started = Instant::now();
-        match gcp.entries(project, &format!("timestamp>=\"{since}\""), None, false).await {
+        match gcp.entries(project, &format!("timestamp>=\"{since}\""), None, false, gcp_logging_client::PAGE).await {
             Ok(page) => {
                 println!("[{name}] {} entries in {} ms, more: {}", page.entries.len(), started.elapsed().as_millis(), page.next.is_some());
                 for entry in page.entries.iter().take(3) {

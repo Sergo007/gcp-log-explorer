@@ -29,6 +29,9 @@ const LINE: f32 = 20.;
 const GUTTER: f32 = 34.;
 /// How often a streaming tab asks for what is new. Logging allows 60 reads a minute.
 const STREAM_EVERY: Duration = Duration::from_secs(3);
+/// The pauses before a request Logging refused for quota is sent again: each refusal in a row
+/// takes the next one, the last one from then on.
+const RETRY_AFTER: [u64; 5] = [2, 4, 8, 16, 30];
 /// Entries a tab keeps: a stream left running drops its oldest.
 const KEEP: usize = 50_000;
 const BUCKETS: usize = 96;
@@ -265,6 +268,12 @@ pub struct Tab {
     next: Option<String>,
     /// The last page came empty: the scan goes on only when asked.
     stalled: bool,
+    /// The last request failed: older entries are asked for again only by hand.
+    failed: bool,
+    /// Logging refused the last request for quota: it is sent again at this time.
+    retry: Option<(Mode, Instant)>,
+    /// Refusals for quota in a row.
+    refusals: usize,
     pub busy: Option<Mode>,
     error: Option<SharedString>,
     /// Counts queries: an answer to an earlier one is dropped.
@@ -299,6 +308,9 @@ impl Tab {
             rows: Vec::new(),
             next: None,
             stalled: false,
+            failed: false,
+            retry: None,
+            refusals: 0,
             busy: None,
             error: None,
             serial: 0,
@@ -609,6 +621,9 @@ impl Workspace {
         tab.ids.clear();
         tab.next = None;
         tab.stalled = false;
+        tab.failed = false;
+        tab.retry = None;
+        tab.refusals = 0;
         tab.error = None;
         tab.took = None;
         tab.busy = None;
@@ -638,22 +653,38 @@ impl Workspace {
             }
         };
         tab.busy = Some(mode);
+        tab.retry = None;
         tab.streamed_at = Instant::now();
-        let (serial, project, started) = (tab.serial, ran.project, Instant::now());
+        let (serial, project, started) = (tab.serial, ran.project.clone(), Instant::now());
+        let size = self.settings.page();
+        let read = ran.project;
         self.job(
             label,
             cx,
-            move |gcp| async move { gcp.entries(&project, &filter, token, mode == Mode::Newer).await },
+            move |gcp| async move { gcp.entries(&project, &filter, token, mode == Mode::Newer, size).await },
             move |this, result, cx| {
+                let refused = result.is_err() && this.gcp.as_ref().is_some_and(|gcp| gcp.quota(&read).refused);
                 let Some(tab) = this.tab_by_id(id).filter(|tab| tab.serial == serial) else { return };
                 tab.busy = None;
                 tab.streamed_at = Instant::now();
                 match result {
                     Ok(page) => {
+                        tab.failed = false;
+                        tab.refusals = 0;
                         tab.error = None;
                         tab.take(page, mode, started.elapsed());
                     }
+                    Err(error) if refused => {
+                        // Nothing tells when the quota has room again: the request is sent
+                        // again after a pause that grows with every refusal in a row.
+                        let pause = RETRY_AFTER[tab.refusals.min(RETRY_AFTER.len() - 1)];
+                        tab.refusals += 1;
+                        tab.retry = Some((mode, Instant::now() + Duration::from_secs(pause)));
+                        tab.error = Some(error.into());
+                    }
                     Err(error) => {
+                        // Any other failure is asked again only by hand.
+                        tab.failed = true;
                         tab.error = Some(error.into());
                         tab.streaming = false;
                     }
@@ -745,11 +776,22 @@ pub fn tick(ws: &mut Workspace, cx: &mut Context<Workspace>) {
     let due: Vec<u64> = ws
         .tabs
         .iter()
-        .filter(|tab| tab.streaming && tab.busy.is_none() && tab.ran.is_some() && tab.streamed_at.elapsed() >= STREAM_EVERY)
+        .filter(|tab| tab.streaming && tab.retry.is_none() && tab.busy.is_none() && tab.ran.is_some() && tab.streamed_at.elapsed() >= STREAM_EVERY)
         .map(|tab| tab.id)
         .collect();
     for id in due {
         ws.fetch(id, Mode::Newer, cx);
+    }
+    // The requests Logging refused for quota, whose pause is over.
+    let now = Instant::now();
+    let again: Vec<(u64, Mode)> =
+        ws.tabs.iter().filter(|tab| tab.busy.is_none()).filter_map(|tab| tab.retry.filter(|(_, at)| *at <= now).map(|(mode, _)| (tab.id, mode))).collect();
+    for (id, mode) in again {
+        ws.fetch(id, mode, cx);
+    }
+    // The seconds left of a pause are shown.
+    if ws.tabs.iter().any(|tab| tab.retry.is_some()) {
+        cx.notify();
     }
 }
 
@@ -1268,7 +1310,11 @@ impl Workspace {
                 .child(text)
                 .into_any_element()
         };
-        let error = tab.error.clone().map(|error| div().flex_none().px(px(12.)).pb(px(8.)).child(ui::banner(error, Tone::Error, &t)));
+        let error = tab.error.clone().map(|error| match tab.retry {
+            Some((_, at)) => SharedString::from(format!("{error} Asking again in {} s.", at.saturating_duration_since(Instant::now()).as_secs() + 1)),
+            None => error,
+        });
+        let error = error.map(|error| div().flex_none().px(px(12.)).pb(px(8.)).child(ui::banner(error, Tone::Error, &t)));
         let body: AnyElement = if tab.project.is_empty() {
             let key = if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl+K" };
             ui::empty("cloud", "Choose a project", format!("Pick it in the toolbar, or press {key} and type its name."), &t).into_any_element()
@@ -1377,14 +1423,24 @@ impl Workspace {
                 },
                 Row::More => {
                     // The end of what is loaded came into view: the next page is asked for,
-                    // unless the last one came empty (a long scan goes on only when asked).
-                    if tab.busy.is_none() && !tab.stalled {
+                    // unless the last one came empty (a long scan goes on only when asked), the
+                    // last request failed, or one refused for quota waits to be sent again.
+                    if tab.busy.is_none() && !tab.stalled && !tab.failed && tab.retry.is_none() {
                         cx.spawn(async move |this, cx| {
                             let _ = this.update(cx, |this, cx| this.load_older(id, cx));
                         })
                         .detach();
                     }
-                    more_row(&t, width, index, id, tab.busy == Some(Mode::Older), tab.stalled, cx)
+                    let label = if tab.failed {
+                        "The last request failed — load older entries"
+                    } else if tab.stalled {
+                        "Nothing in the part scanned so far — keep scanning older entries"
+                    } else if tab.retry.is_some() {
+                        "Logging refused the request for quota — ask again now"
+                    } else {
+                        "Load older entries"
+                    };
+                    more_row(&t, width, index, id, tab.busy == Some(Mode::Older), label, cx)
                 }
             });
         }
@@ -1644,13 +1700,12 @@ fn json_row(t: &Theme, width: f32, index: usize, at: At, line: &JsonLine, added:
         .into_any_element()
 }
 
-fn more_row(t: &Theme, width: f32, index: usize, tab: u64, loading: bool, stalled: bool, cx: &mut Context<Workspace>) -> AnyElement {
+fn more_row(t: &Theme, width: f32, index: usize, tab: u64, loading: bool, label: &'static str, cx: &mut Context<Workspace>) -> AnyElement {
     let t = *t;
     let line = div().id(row_id(index)).w(px(width)).flex().items_center().justify_center().gap(px(8.)).h(px(ROW)).text_size(px(theme::SMALL)).text_color(t.muted);
     if loading {
         return line.child(ui::spinning("refresh", 12., t.muted, "more-spin")).child("Loading older entries…").into_any_element();
     }
-    let label = if stalled { "Nothing in the part scanned so far — keep scanning older entries" } else { "Load older entries" };
     line.child(mini("more", "download", label, &t).on_click(cx.listener(move |this, _, _, cx| this.load_older(tab, cx)))).into_any_element()
 }
 

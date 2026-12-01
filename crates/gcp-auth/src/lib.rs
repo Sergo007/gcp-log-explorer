@@ -119,6 +119,49 @@ fn adc_account() -> Option<String> {
         .map(str::to_string)
 }
 
+// The quota project
+
+/// The header that names the project whose quota a request uses.
+const QUOTA_PROJECT: &str = "x-goog-user-project";
+
+/// Credentials whose requests use `project`'s quota.
+///
+/// gcloud's user credentials name no project, so a request counts against the quota of the
+/// project that owns gcloud's own OAuth client — one quota shared by everyone who uses gcloud,
+/// and refused at any moment. Naming the project that is read makes the request use that
+/// project's own quota (the account needs `serviceusage.services.use` there). Credentials that
+/// already name a quota project (`gcloud auth application-default set-quota-project`) keep it.
+pub fn billed_to(credentials: Credentials, project: &str) -> Credentials {
+    match HeaderValue::from_str(project) {
+        Ok(project) => Credentials::from(Billed { inner: credentials, project }),
+        Err(_) => credentials,
+    }
+}
+
+#[derive(Debug)]
+struct Billed {
+    inner: Credentials,
+    project: HeaderValue,
+}
+
+impl CredentialsProvider for Billed {
+    async fn headers(&self, extensions: Extensions) -> Result<CacheableResource<HeaderMap>, CredentialsError> {
+        Ok(match self.inner.headers(extensions).await? {
+            CacheableResource::New { entity_tag, mut data } => {
+                if !data.contains_key(QUOTA_PROJECT) {
+                    data.insert(QUOTA_PROJECT, self.project.clone());
+                }
+                CacheableResource::New { entity_tag, data }
+            }
+            unchanged => unchanged,
+        })
+    }
+
+    async fn universe_domain(&self) -> Option<String> {
+        self.inner.universe_domain().await
+    }
+}
+
 // The gcloud CLI
 
 /// How long a token of the CLI is used before gcloud is asked again (it answers from its own

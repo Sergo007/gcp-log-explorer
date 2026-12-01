@@ -342,7 +342,8 @@ impl Workspace {
             explorer::tick(self, cx);
         }
         // The quota's count falls as its requests leave the minute.
-        if self.gcp.as_ref().is_some_and(|gcp| gcp.quota().used > 0) {
+        let project = self.tab().map(|tab| tab.project.clone()).unwrap_or_default();
+        if self.gcp.as_ref().is_some_and(|gcp| gcp.quota(&project).used > 0) {
             cx.notify();
         }
     }
@@ -647,6 +648,8 @@ impl Workspace {
             None => div().into_any_element(),
         };
         let project: SharedString = self.tab().map(|tab| tab.project.clone()).filter(|p| !p.is_empty()).unwrap_or("no project".into()).into();
+        // The project whose quota the open tab's requests use.
+        let read = self.tab().map(|tab| tab.project.to_string()).unwrap_or_default();
         let status = self.tab().map(|tab| tab.status());
         let small = move |id: &'static str| {
             div()
@@ -676,8 +679,8 @@ impl Workspace {
             .when_some(status, |d, status| d.child(div().text_color(t.placeholder).child(status)))
             .child(working)
             .child(div().flex_1())
-            .children(self.gcp.as_ref().map(|gcp| {
-                let quota = gcp.quota();
+            .children(self.gcp.as_ref().filter(|_| self.tab().is_some_and(|tab| !tab.project.is_empty())).map(|gcp| {
+                let quota = gcp.quota(&read);
                 let color = if quota.refused || quota.used >= quota.limit {
                     t.error
                 } else if quota.used * 10 >= quota.limit * 7 {
@@ -685,7 +688,6 @@ impl Workspace {
                 } else {
                     t.muted
                 };
-                let frees = quota.frees_in.map(|left| format!(" The oldest one leaves the minute in {} s.", left.as_secs() + 1)).unwrap_or_default();
                 let refused = if quota.refused { " Logging refused the last request for quota." } else { "" };
                 div()
                     .id("quota")
@@ -698,10 +700,34 @@ impl Workspace {
                     .child(ui::icon("activity", 12., color))
                     .child(format!("Quota {}/{}", quota.used, quota.limit))
                     .tooltip(ui::tip(format!(
-                        "Read requests this window sent to Cloud Logging in the last minute, of the {} a project may make by default.{refused}{frees} Other programs reading with the same project's quota are not counted.",
+                        "Read requests this window sent to Cloud Logging with this project's quota in the last minute, of the {} it may make.{refused} Logging does not tell how much is left or when it has room again, and other programs reading with the same project's quota are not counted.",
                         quota.limit
                     )))
             }))
+            .child(
+                small("page")
+                    .child(ui::icon("download", 12., t.muted))
+                    .child(format!("{} per request", self.settings.page()))
+                    .tooltip(ui::tip("Entries asked for in one request, 1 to 1000: larger pages use less of the read quota and take longer to arrive"))
+                    .on_click(cx.listener(|this, event: &gpui::ClickEvent, window, cx| {
+                        this.open_menu(
+                            "page-size",
+                            ["100", "300", "500", "1000"].iter().map(|size| Opt::new(*size, format!("{size} entries"))).collect(),
+                            200.,
+                            event.position(),
+                            Rc::new(|this, option, _, cx| match option.value.trim().parse::<usize>() {
+                                Ok(size) if (1..=gcp_logging_client::LARGEST_PAGE).contains(&size) => {
+                                    this.settings.page_size = size;
+                                    this.settings.save();
+                                    cx.notify();
+                                }
+                                _ => this.toast(Tone::Warning, "Type a number from 1 to 1000.", cx),
+                            }),
+                            window,
+                            cx,
+                        );
+                    })),
+            )
             .child(
                 small("zone")
                     .child(ui::icon("clock", 12., t.muted))

@@ -37,6 +37,8 @@ pub struct Settings {
     pub hide_timeline: bool,
     /// The fields added to the summary line, as paths in an entry (`/jsonPayload/app`).
     pub summary_fields: Vec<String>,
+    /// Entries asked for in one request; 0 for the usual 300.
+    pub page_size: usize,
     pub tabs: Vec<SavedTab>,
     pub active: usize,
     /// The queries that were run, newest first.
@@ -53,6 +55,14 @@ fn path() -> Option<PathBuf> {
 }
 
 impl Settings {
+    /// Entries asked for in one request.
+    pub fn page(&self) -> usize {
+        match self.page_size {
+            0 => gcp_logging_client::PAGE,
+            size => size.min(gcp_logging_client::LARGEST_PAGE),
+        }
+    }
+
     pub fn load() -> Self {
         path()
             .and_then(|path| std::fs::read_to_string(path).ok())
