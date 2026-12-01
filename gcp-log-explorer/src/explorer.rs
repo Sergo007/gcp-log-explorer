@@ -50,6 +50,9 @@ pub const PRESETS: [(i64, &str); 13] = [
     (2_592_000, "30 days"),
 ];
 
+/// The longest range the timeline zooms out to: 30 days.
+const LONGEST: i64 = 2_592_000;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Range {
     /// The last this many seconds, up to now.
@@ -64,6 +67,27 @@ impl Range {
             Range::Last(seconds) => (Utc::now() - chrono::Duration::seconds(seconds), None),
             Range::Around(at, seconds) => (at - chrono::Duration::seconds(seconds), Some(at + chrono::Duration::seconds(seconds))),
         }
+    }
+
+    /// Half as long, or twice as long: the timeline's zoom. A range up to now stays one.
+    fn zoomed(self, closer: bool) -> Range {
+        let scale = |seconds: i64| if closer { (seconds / 2).max(1) } else { (seconds * 2).min(LONGEST) };
+        match self {
+            Range::Last(seconds) => Range::Last(scale(seconds)),
+            Range::Around(at, seconds) => Range::Around(at, scale(seconds)),
+        }
+    }
+
+    /// The range of the same length just before this one, or just after it. After the present
+    /// there is nothing: a range that would pass `now` becomes the last so many seconds.
+    fn shifted(self, earlier: bool, now: DateTime<Utc>) -> Range {
+        let (at, half) = match self {
+            Range::Last(seconds) => (now - chrono::Duration::seconds(seconds / 2), (seconds / 2).max(1)),
+            Range::Around(at, seconds) => (at, seconds),
+        };
+        let step = chrono::Duration::seconds(half * 2);
+        let at = if earlier { at - step } else { at + step };
+        if at + chrono::Duration::seconds(half) >= now { Range::Last(half * 2) } else { Range::Around(at, half) }
     }
 
     fn label(self, local: bool) -> String {
@@ -154,6 +178,17 @@ fn clock(at: DateTime<Utc>, local: bool) -> String {
     if local { at.with_timezone(&Local).format("%H:%M:%S").to_string() } else { at.format("%H:%M:%S Z").to_string() }
 }
 
+/// A time on the timeline's scale, as fine as a scale `width` microseconds long needs: with the
+/// day over more than a day, with milliseconds under a minute.
+fn scale_time(at: DateTime<Utc>, width: i64, local: bool) -> String {
+    let format = match width {
+        w if w > 86_400_000_000 => "%m-%d %H:%M",
+        w if w >= 60_000_000 => "%H:%M:%S",
+        _ => "%H:%M:%S%.3f",
+    };
+    if local { at.with_timezone(&Local).format(format).to_string() } else { format!("{} Z", at.format(format)) }
+}
+
 fn stamp(at: Option<DateTime<Utc>>, local: bool) -> String {
     match at {
         Some(at) if local => at.with_timezone(&Local).format("%Y-%m-%d %H:%M:%S%.3f").to_string(),
@@ -240,7 +275,8 @@ pub struct Tab {
     took: Option<Duration>,
     list: UniformListScrollHandle,
     bar: Scrollbar,
-    histogram: Vec<(usize, Severity)>,
+    /// The loaded entries counted by time, each bucket by severity.
+    histogram: Vec<[usize; 9]>,
     /// The first and the last entry the list shows now, for the timeline's mark.
     seen: Option<(usize, usize)>,
     facets: Vec<Facet>,
@@ -348,14 +384,12 @@ impl Tab {
         let times = || self.entries.iter().filter_map(|e| e.time);
         if let (Some(from), Some(to)) = (times().min(), times().max()) {
             let width = (to - from).num_microseconds().unwrap_or(i64::MAX).max(1) as f64;
-            self.histogram = vec![(0, Severity::Default); BUCKETS];
+            self.histogram = vec![[0; 9]; BUCKETS];
             for entry in &self.entries {
                 let Some(time) = entry.time else { continue };
                 let offset = (time - from).num_microseconds().unwrap_or(0) as f64;
                 let bucket = ((offset / width) * BUCKETS as f64) as usize;
-                let (count, worst) = &mut self.histogram[bucket.min(BUCKETS - 1)];
-                *count += 1;
-                *worst = (*worst).max(entry.severity);
+                self.histogram[bucket.min(BUCKETS - 1)][entry.severity as usize] += 1;
             }
         }
         let mut severities: HashMap<Severity, usize> = HashMap::new();
@@ -515,6 +549,18 @@ impl Workspace {
             tab.streaming = false;
         }
         self.run_query(cx);
+    }
+
+    /// Scrolls the open tab's list to its newest entry at or before `time`.
+    pub fn scroll_to_time(&mut self, time: DateTime<Utc>, cx: &mut Context<Self>) {
+        let Some(tab) = self.tab_mut() else { return };
+        // The entries are newest first.
+        let entry = tab.entries.iter().position(|entry| entry.time.is_some_and(|at| at <= time));
+        let row = entry.and_then(|entry| tab.rows.iter().position(|row| matches!(row, Row::Entry(index) if *index == entry)));
+        if let Some(row) = row {
+            tab.list.scroll_to_item(row, ScrollStrategy::Top);
+            cx.notify();
+        }
     }
 
     pub fn toggle_zone(&mut self, cx: &mut Context<Self>) {
@@ -1065,7 +1111,9 @@ impl Workspace {
         )
     }
 
-    /// The histogram of the loaded entries, between the times of the oldest and the newest.
+    /// The timeline: the histogram of the loaded entries, between the times of the oldest and the
+    /// newest, with the part the list shows framed. A bucket tells what it holds, scrolls the
+    /// list to its time and zooms the query to it; the buttons zoom and move the query's range.
     fn overview(&mut self, id: u64, cx: &mut Context<Self>) -> Option<Div> {
         let t = self.theme;
         let local = self.settings.local_time;
@@ -1073,27 +1121,68 @@ impl Workspace {
         if tab.entries.is_empty() || self.settings.hide_timeline {
             return None;
         }
-        let most = tab.histogram.iter().map(|(count, _)| *count).max().unwrap_or(0).max(1) as f32;
-        let mut bars = div().relative().flex().flex_1().items_end().gap(px(1.)).h(px(26.));
-        for (count, worst) in &tab.histogram {
+        let times = || tab.entries.iter().filter_map(|e| e.time);
+        let (from, to) = (times().min(), times().max());
+        let width = from.zip(to).map_or(1, |(from, to)| (to - from).num_microseconds().unwrap_or(i64::MAX).max(1));
+        let most = tab.histogram.iter().map(|bucket| bucket.iter().sum::<usize>()).max().unwrap_or(0).max(1) as f32;
+        let command = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" };
+        let mut bars = div().relative().flex().flex_none().w_full().items_end().gap(px(1.)).h(px(26.));
+        for (index, bucket) in tab.histogram.iter().enumerate() {
+            let count: usize = bucket.iter().sum();
+            let worst = Severity::ALL.into_iter().rev().find(|severity| bucket[*severity as usize] > 0).unwrap_or(Severity::Default);
             let color = match worst.tone() {
                 Tone::Error => t.error,
                 Tone::Warning => t.warning,
                 _ => t.accent.opacity(0.75),
             };
-            bars = bars.child(if *count == 0 {
-                div().flex_1().h(px(1.)).bg(t.border_variant)
+            let bar = if count == 0 {
+                div().w_full().h(px(1.)).bg(t.border_variant)
             } else {
-                div().flex_1().h(px((*count as f32 / most * 24.).max(2.))).rounded_t(px(1.)).bg(color)
+                div().w_full().h(px((count as f32 / most * 24.).max(2.))).rounded_t(px(1.)).bg(color)
+            };
+            let Some(from) = from else {
+                bars = bars.child(div().flex().flex_1().h_full().items_end().child(bar));
+                continue;
+            };
+            // The bucket's own stretch of time.
+            let edge = |n: usize| from + chrono::Duration::microseconds((width as i128 * n as i128 / BUCKETS as i128) as i64);
+            let (start, end) = (edge(index), edge(index + 1));
+            let mut tip = format!("{} – {}", stamp(Some(start), local), stamp(Some(end), local));
+            for severity in Severity::ALL.into_iter().rev().filter(|severity| bucket[*severity as usize] > 0) {
+                tip.push_str(&format!("\n{}: {}", severity.name(), grouped(bucket[severity as usize])));
+            }
+            tip.push_str(&match count {
+                0 => "\nNo loaded entries".to_string(),
+                _ => format!("\nTotal: {}", grouped(count)),
             });
+            tip.push_str(&format!("\nClick: scroll to this time  ·  {command}click: zoom to it"));
+            bars = bars.child(
+                div()
+                    .id(("bucket", index))
+                    .flex()
+                    .flex_1()
+                    .h_full()
+                    .items_end()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(t.element_selected))
+                    .child(bar)
+                    .tooltip(ui::tip(tip))
+                    .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                        let keys = event.modifiers();
+                        if keys.platform || keys.control {
+                            let half = ((end - start).num_milliseconds() as f64 / 2000.).ceil().max(1.) as i64;
+                            this.set_range(Range::Around(start + (end - start) / 2, half), cx);
+                        } else {
+                            this.scroll_to_time(end, cx);
+                        }
+                    })),
+            );
         }
-        let times = || tab.entries.iter().filter_map(|e| e.time);
         // The part of the timeline the list shows now: between its first and its last entry.
-        if let (Some((first, last)), Some(from), Some(to)) = (tab.seen, times().min(), times().max()) {
-            let width = (to - from).num_microseconds().unwrap_or(i64::MAX).max(1) as f32;
+        if let (Some((first, last)), Some(from)) = (tab.seen, from) {
             let place = |entry: usize| {
                 let time = tab.entries.get(entry).and_then(|e| e.time)?;
-                Some(((time - from).num_microseconds().unwrap_or(0) as f32 / width).clamp(0., 1.))
+                Some(((time - from).num_microseconds().unwrap_or(0) as f32 / width as f32).clamp(0., 1.))
             };
             if let (Some(a), Some(b)) = (place(first), place(last)) {
                 let (lo, hi) = (a.min(b), a.max(b));
@@ -1112,21 +1201,49 @@ impl Workspace {
                 );
             }
         }
-        let edge = |at: Option<DateTime<Utc>>| {
-            div().flex_none().font_family(theme::MONO).text_size(px(theme::TINY)).text_color(t.placeholder).child(at.map(|at| clock(at, local)).unwrap_or_default())
-        };
+        // The scale: the time at the ends and at the quarters between them.
+        let mut scale = div().relative().flex_none().w_full().h(px(16.)).font_family(theme::MONO).text_size(px(theme::TINY)).text_color(t.placeholder);
+        if let Some(from) = from {
+            for quarter in 0..=4 {
+                let at = from + chrono::Duration::microseconds(width / 4 * quarter);
+                // A label is centred on its tick; the first and the last stay inside the ends.
+                let label = div().flex().w(px(0.)).whitespace_nowrap().child(div().flex_none().child(scale_time(at, width, local)));
+                let label = match quarter {
+                    0 => label.justify_start(),
+                    4 => label.justify_end(),
+                    _ => label.justify_center(),
+                };
+                scale = scale
+                    .child(div().absolute().top_0().left(relative(quarter as f32 / 4.)).w(px(1.)).h(px(3.)).bg(t.border))
+                    .child(div().absolute().top(px(3.)).left(relative(quarter as f32 / 4.)).child(label));
+            }
+        }
+        let range = tab.range;
+        let ends_now = matches!(range, Range::Last(_));
         let open = tab.entries.iter().filter(|e| e.open).count();
+        let button = |id: &'static str, icon: &'static str, tip: &'static str, to: Range, cx: &mut Context<Self>| {
+            ui::icon_button(id, icon, tip, Tone::Neutral, &t).on_click(cx.listener(move |this, _, _, cx| this.set_range(to, cx)))
+        };
+        let now = Utc::now();
         Some(
             div()
                 .flex()
                 .flex_none()
-                .items_end()
+                .items_start()
                 .gap(px(8.))
                 .px(px(12.))
-                .pb(px(6.))
-                .child(edge(times().min()))
-                .child(bars)
-                .child(edge(times().max()))
+                .pb(px(4.))
+                .child(button("range-earlier", "chevron-left", "The range before this one", range.shifted(true, now), cx))
+                .child(div().flex().flex_col().flex_1().min_w_0().child(bars).child(scale))
+                .when(!ends_now, |d| d.child(button("range-later", "chevron-right", "The range after this one", range.shifted(false, now), cx)))
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .gap(px(2.))
+                        .child(button("zoom-out", "minus", "Zoom out: twice the range", range.zoomed(false), cx))
+                        .child(button("zoom-in", "plus", "Zoom in: half the range", range.zoomed(true), cx)),
+                )
                 .when(open > 0, |d| {
                     d.child(
                         ui::icon_button("fold-all", "unfold", format!("Fold the {open} open entries"), Tone::Neutral, &t)
@@ -1703,6 +1820,19 @@ mod tests {
 
     #[test]
     fn ranges_are_typed_and_worded() {
+        let now = DateTime::parse_from_rfc3339("2026-12-01T12:00:00Z").unwrap().with_timezone(&Utc);
+        let at = |minutes: i64| now - chrono::Duration::minutes(minutes);
+        assert_eq!(scale_time(now, 3_600_000_000, false), "12:00:00 Z");
+        assert_eq!(scale_time(now, 2_000_000, false), "12:00:00.000 Z");
+        assert_eq!(scale_time(now, 172_800_000_000, false), "12-01 12:00 Z");
+        assert_eq!(Range::Last(3600).zoomed(true), Range::Last(1800));
+        assert_eq!(Range::Last(1).zoomed(true), Range::Last(1));
+        assert_eq!(Range::Around(now, 600).zoomed(false), Range::Around(now, 1200));
+        assert_eq!(Range::Last(LONGEST).zoomed(false), Range::Last(LONGEST));
+        // The hour before the last hour, then back: what would pass now is the last hour again.
+        assert_eq!(Range::Last(3600).shifted(true, now), Range::Around(at(90), 1800));
+        assert_eq!(Range::Around(at(90), 1800).shifted(false, now), Range::Last(3600));
+        assert_eq!(Range::Around(at(600), 1800).shifted(false, now), Range::Around(at(540), 1800));
         assert_eq!(parse_reach("±5m"), Some((300, 300)));
         assert_eq!(parse_reach("30s"), Some((30, 30)));
         assert_eq!(parse_reach("-10m"), Some((600, 0)));

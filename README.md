@@ -46,7 +46,11 @@ theme, the open tabs (project, query, range) and the last 40 queries.
   field's earlier range. A field holding a date gets that day.
 - **Quota**: the status bar counts the read requests the window sent to Logging in the last minute against the default
   60 per minute (what other programs use of the same quota is not counted), and turns red when Logging refuses one.
-- **Timeline**: a histogram of the loaded entries, with a frame around the part the list is scrolled to; hidden and shown with ⇧⌘H or the link under the query; **Open in the Cloud console** opens the same query there.
+- **Timeline**: a histogram of the loaded entries, with a frame around the part the list is scrolled to. A bucket
+  tells its time and its counts by severity; a click scrolls the list to it, a ⌘-click zooms the query to it. The
+  buttons beside it zoom the range in and out and move to the range before or after. Hidden and shown with ⇧⌘H or the
+  link under the query.
+- **Open in the Cloud console** opens the same query there.
 
 ## Keys (Ctrl in place of ⌘ off macOS)
 
