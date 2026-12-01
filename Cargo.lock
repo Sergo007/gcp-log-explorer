@@ -1810,19 +1810,41 @@ dependencies = [
 ]
 
 [[package]]
-name = "gcp_log_explorer"
+name = "gcp-auth"
+version = "0.1.0"
+dependencies = [
+ "dirs",
+ "google-cloud-auth",
+ "google-cloud-gax",
+ "http",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "gcp-log-explorer"
 version = "0.1.0"
 dependencies = [
  "chrono",
  "dirs",
- "google-cloud-auth",
+ "gcp-auth",
+ "gcp-logging-client",
+ "gpui-fast",
+ "gpui-fast-platform",
+ "gpui-tokio",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "gcp-logging-client"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "gcp-auth",
  "google-cloud-gax",
  "google-cloud-logging-v2",
  "google-cloud-resourcemanager-v3",
- "gpui-fast",
- "gpui-fast-platform",
- "http",
- "serde",
  "serde_json",
  "tokio",
 ]
@@ -2765,6 +2787,14 @@ name = "gpui-pre-ztracing-macro"
 version = "0.3.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "99b18b06f5026b3d312488eacfdddbe78f82b4bf32bb2d2bc3186e31e552b797"
+
+[[package]]
+name = "gpui-tokio"
+version = "0.1.0"
+dependencies = [
+ "gpui-fast",
+ "tokio",
+]
 
 [[package]]
 name = "h2"

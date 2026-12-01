@@ -4,8 +4,7 @@
 //! queries that were run.
 
 use crate::app::{Workspace, run};
-use crate::entry::{self, Entry, JsonLine, Kind, Severity};
-use crate::gcp;
+use crate::entry::{Entry, JsonLine, Kind, SeverityLook};
 use crate::line_edit::{self, LineEdit};
 use crate::query_edit::{Did, QueryEdit};
 use crate::scrollbar::Scrollbar;
@@ -15,6 +14,7 @@ use crate::theme::{self, Theme};
 use crate::ui::{self, Kind as Button, Tone};
 use crate::widgets::{Input, Opt};
 use chrono::{DateTime, Local, Utc};
+use gcp_logging_client::{Page, Severity, lql};
 use gpui::{
     AnyElement, Context, Div, ElementId, FontWeight, KeyDownEvent, MouseButton, ScrollStrategy, SharedString, Stateful,
     UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
@@ -248,7 +248,7 @@ impl Tab {
     /// What the tab is called: the query's first condition.
     pub fn title(&self) -> SharedString {
         let query = self.editor.text();
-        let headline = entry::headline(&query);
+        let headline = lql::headline(&query);
         if headline.is_empty() {
             return "All logs".into();
         }
@@ -333,13 +333,13 @@ impl Tab {
                 title: "Severity",
                 items: by_severity.into_iter().map(|(s, count)| (s.name().into(), count, format!("severity={}", s.name()))).collect(),
             },
-            Facet { title: "Resource type", items: ranked(resources, &|v| format!("resource.type={}", entry::quote(v))) },
-            Facet { title: "Log name", items: ranked(logs, &|v| format!("log_id({})", entry::quote(v))) },
+            Facet { title: "Resource type", items: ranked(resources, &|v| format!("resource.type={}", lql::quote(v))) },
+            Facet { title: "Log name", items: ranked(logs, &|v| format!("log_id({})", lql::quote(v))) },
         ];
     }
 
     /// Takes a page of entries.
-    fn take(&mut self, page: gcp::Page, mode: Mode, took: Duration) {
+    fn take(&mut self, page: Page, mode: Mode, took: Duration) {
         let mut fresh: Vec<Entry> = Vec::with_capacity(page.entries.len());
         for json in page.entries {
             let entry = Entry::new(json);
@@ -497,9 +497,9 @@ impl Workspace {
             return;
         }
         let query = tab.editor.text();
-        let conditions = entry::conditions(&query, &search, tab.severity);
+        let conditions = lql::conditions(&query, &search, tab.severity);
         let (from, to) = tab.range.bounds();
-        tab.ran = Some(Ran { project: tab.project.clone(), filter: entry::within(&conditions, from, to), conditions, from });
+        tab.ran = Some(Ran { project: tab.project.clone(), filter: lql::within(&conditions, from, to), conditions, from });
         tab.serial += 1;
         tab.entries.clear();
         tab.ids.clear();
@@ -530,7 +530,7 @@ impl Workspace {
                 // From the newest entry on: its own time again, so nothing written in the same
                 // instant is missed (what is already shown is told apart by its id).
                 let newest = tab.entries.iter().find_map(|e| e.time).unwrap_or(ran.from);
-                (entry::within(&ran.conditions, newest, None), None, "Streaming")
+                (lql::within(&ran.conditions, newest, None), None, "Streaming")
             }
         };
         tab.busy = Some(mode);
@@ -600,7 +600,7 @@ impl Workspace {
     /// The open tab's query as a link to the console's Logs Explorer.
     pub fn console_url(&self) -> Option<String> {
         let tab = self.tab().filter(|tab| !tab.project.is_empty())?;
-        let query = entry::conditions(&tab.editor.text(), &self.text(&tab.search_key()), tab.severity);
+        let query = lql::conditions(&tab.editor.text(), &self.text(&tab.search_key()), tab.severity);
         let iso = |t: DateTime<Utc>| t.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let time = match tab.range {
             Range::Last(seconds) => format!("duration=PT{seconds}S"),
@@ -786,7 +786,7 @@ impl Workspace {
                     },
                 );
             })),
-            Rc::new(|this, option, _, cx| this.add_condition(&format!("log_id({})", entry::quote(&option.value)), cx)),
+            Rc::new(|this, option, _, cx| this.add_condition(&format!("log_id({})", lql::quote(&option.value)), cx)),
             window,
             cx,
         );
@@ -1430,7 +1430,7 @@ pub fn sidebar(ws: &mut Workspace, cx: &mut Context<Workspace>) -> Div {
         }
         for (index, past) in ws.settings.history.iter().enumerate() {
             let (project, query) = (past.project.clone(), past.query.clone());
-            let headline = entry::headline(&query).to_string();
+            let headline = lql::headline(&query).to_string();
             let tip: String = query.lines().take(12).collect::<Vec<_>>().join("\n");
             column = column.child(
                 item(ElementId::NamedInteger("past".into(), index as u64))

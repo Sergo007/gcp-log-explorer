@@ -20,11 +20,7 @@
 //! Dropping the returned task aborts the tokio task, as dropping a GPUI task cancels it;
 //! `detach()` lets it run to its end.
 
-// Shared with trnzt-admin as it is: not every part is used here.
-#![allow(dead_code)]
-
 use gpui::{App, AppContext, Global, Task};
-#[allow(unused_imports)]
 use std::future::Future;
 use tokio::runtime::{Handle, Runtime};
 use tokio::task::AbortHandle;

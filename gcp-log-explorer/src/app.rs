@@ -2,18 +2,18 @@
 //! tabs (title bar, sidebar, tabs, status bar), laid out as Zed lays out its workspace.
 
 use crate::explorer::{self, Tab};
-use crate::gcp::{self, Gcp, Source};
-use crate::gpui_tokio::Tokio;
 use crate::line_edit::LineEdit;
 use crate::selectable;
 use crate::settings::Settings;
 use crate::theme::{self, Theme};
 use crate::ui::{self, Kind, Look, Tone};
 use crate::widgets::{Dropdown, Opt};
+use gcp_logging_client::{Gcp, Source};
 use gpui::{
     AnyElement, App, Context, Div, FocusHandle, FontWeight, KeyDownEvent, SharedString, Stateful, Subscription, Window, actions,
     div, prelude::*, px,
 };
+use gpui_tokio::Tokio;
 use std::collections::HashMap;
 use std::future::Future;
 use std::rc::Rc;
@@ -644,7 +644,7 @@ impl Workspace {
     fn auth_banner(&mut self, cx: &mut Context<Self>) -> Option<Div> {
         let Auth::Failed(error) = &self.auth else { return None };
         let t = self.theme;
-        let missing = gcp::find_gcloud().is_none();
+        let missing = gcp_auth::find_gcloud().is_none();
         Some(
             div().px(px(12.)).pt(px(10.)).bg(t.editor).child(
                 ui::banner(error.clone(), Tone::Error, &t).child(
@@ -655,7 +655,7 @@ impl Workspace {
                         .when(missing, |d| {
                             d.child(
                                 ui::button("install-gcloud", "Install gcloud", Kind::Default, &t)
-                                    .on_click(|_, _, cx| cx.open_url(gcp::GCLOUD_INSTALL)),
+                                    .on_click(|_, _, cx| cx.open_url(gcp_auth::GCLOUD_INSTALL)),
                             )
                         })
                         .child(

@@ -1,16 +1,33 @@
-[package]
-name = "gcp_log_explorer"
+[workspace]
+members = [
+    # tokio beside GPUI's own executor (as Zed's `gpui_tokio`): async network code from the UI.
+    "crates/gpui-tokio",
+    # gcloud's credentials for the Google clients: ADC, or the CLI's account.
+    "crates/gcp-auth",
+    # Cloud Logging as the explorer reads it: projects, entries, logs, the query language.
+    "crates/gcp-logging-client",
+    # The desktop app (GPUI Fast).
+    "gcp-log-explorer",
+]
+default-members = ["gcp-log-explorer"]
+resolver = "2"
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.98"
+license = "UNLICENSED"
 publish = false
-description = "A native Logs Explorer for Google Cloud Logging, drawn with GPUI"
 
-[dependencies]
-# GPUI Fast (longbridge/gpui-fast): Zed's GPUI with retained views and cached scroll layers, the
-# same build trnzt-admin uses. wgpu renders on Linux.
+[workspace.dependencies]
+gpui-tokio = { path = "crates/gpui-tokio" }
+gcp-auth = { path = "crates/gcp-auth" }
+gcp-logging-client = { path = "crates/gcp-logging-client" }
+
+# GPUI Fast (longbridge/gpui-fast): Zed's GPUI with retained views and cached scroll layers, under
+# its own name; pinned to the build trnzt-admin is tested with.
 gpui = { package = "gpui-fast", version = "=0.1.13" }
-gpui_platform = { package = "gpui-fast-platform", version = "=0.1.13", features = ["wayland", "x11", "font-kit"] }
+gpui_platform = { package = "gpui-fast-platform", version = "=0.1.13" }
 
 # Google Cloud Client Libraries for Rust (googleapis/google-cloud-rust).
 google-cloud-logging-v2 = "1.15"
@@ -18,22 +35,14 @@ google-cloud-resourcemanager-v3 = "1"
 google-cloud-auth = "1.19"
 google-cloud-gax = "1.15"
 
-# The runtime the Google clients need, beside GPUI's own executor (`gpui_tokio.rs`).
-tokio = { version = "1.54", default-features = false, features = ["rt-multi-thread", "sync", "time", "process"] }
 http = "1"
-
+tokio = { version = "1.54", default-features = false, features = ["rt-multi-thread", "sync", "time", "process"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 dirs = "5"
 
-[features]
-default = ["runtime_shaders"]
-# macOS: compile the Metal shaders when the app starts instead of at build time. The build then
-# needs only the Command Line Tools; without this feature it needs the full Xcode (`xcrun metal`).
-runtime_shaders = ["gpui_platform/runtime_shaders"]
-
-[lints.clippy]
+[workspace.lints.clippy]
 too_many_arguments = "allow"
 type_complexity = "allow"
 large_enum_variant = "allow"

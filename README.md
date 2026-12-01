@@ -1,15 +1,15 @@
-# gcp_log_explorer
+# gcp-log-explorer
 
 A native Logs Explorer for Google Cloud Logging: what the Cloud console's Logs Explorer page does, in one
 desktop window. Built the way `trnzt-admin` is (`cybx-plutform-admin-panel`): drawn with
 [GPUI Fast](https://github.com/longbridge/gpui-fast), no web view, Zed's look (One Dark / One Light, IBM Plex Sans,
 Lilex). The Google clients are the [Google Cloud Client Libraries for Rust](https://github.com/googleapis/google-cloud-rust)
 (`google-cloud-logging-v2`, `google-cloud-resourcemanager-v3`, `google-cloud-auth`), async on a tokio runtime that
-runs beside GPUI's executor (`src/gpui_tokio.rs`).
+runs beside GPUI's executor (`crates/gpui-tokio`).
 
 ```bash
 cargo run --release
-cargo run -- --check [project]   # no window: sign in, list projects, read a page of entries (prints no payload)
+cargo run -p gcp-logging-client --example smoke [project]   # no window: sign in, list projects, read a page (prints no payload)
 ```
 
 ## Credentials
@@ -62,14 +62,26 @@ theme, the open tabs (project, query, range) and the last 40 queries.
 ## Layout
 
 ```
-src/
-  main.rs         the window, `--check`
-  app.rs          state, background jobs, title bar, tabs, status bar, palette
-  explorer.rs     a tab's page: toolbar, editor, histogram, entries, sidebar
-  entry.rs        an entry's summary, its JSON lines, the query language
-  query_edit.rs   the multi-line query editor
-  gcp.rs          credentials, projects, entries (google-cloud-rust)
-  gpui_tokio.rs, widgets.rs, ui.rs, theme.rs, line_edit.rs, scrollbar.rs, selectable.rs   from trnzt-admin
+crates/
+  gpui-tokio/           a tokio runtime beside GPUI's executor (Zed's `gpui_tokio`, for gpui-fast; from trnzt-admin)
+  gcp-auth/             gcloud's credentials for the Google clients: ADC, or the CLI's account
+  gcp-logging-client/   projects, entries, logs (google-cloud-rust); severity; the query language (`lql`)
+gcp-log-explorer/       the desktop app
+  assets/               fonts (SIL OFL) and icons (Lucide, ISC)
+  src/
+    main.rs         the window
+    app.rs          state, background jobs, title bar, tabs, status bar, palette
+    explorer.rs     a tab's page: toolbar, editor, histogram, entries, sidebar
+    entry.rs        an entry's summary and its JSON lines
+    query_edit.rs   the multi-line query editor
+    widgets.rs, ui.rs, theme.rs, line_edit.rs, scrollbar.rs, selectable.rs   from trnzt-admin
+```
+
+The two `gcp-*` crates have no UI dependency and can be used on their own, from any tokio runtime.
+
+```bash
+cargo test --workspace
+cargo clippy --workspace --all-targets
 ```
 
 Rust 1.98 (`rust-toolchain.toml`); GPUI Fast is pinned to 0.1.13, the version trnzt-admin is tested with.
