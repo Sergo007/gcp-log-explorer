@@ -1739,8 +1739,7 @@ fn json_row(t: &Theme, width: f32, index: usize, at: At, line: &JsonLine, added:
         // A string's further lines start under its first: the name takes its room unseen.
         .when_some(line.key.clone(), |d, key| d.child(div().flex_none().text_color(t.text).when(line.kind == Kind::More, |d| d.invisible()).child(format!("{key}:"))))
         .child(
-            // The lines of one string stand in one box, as one value.
-            div().flex().items_center().h_full().flex_1().min_w_0().truncate().pl(px(4.)).text_color(color).when(line.spans, |d| d.bg(t.element_selected.opacity(0.35))).child(selectable(
+            div().flex().items_center().h_full().flex_1().min_w_0().truncate().pl(px(4.)).text_color(color).child(selectable(
                 format!("json-{}-{index}", at.tab),
                 line.text.clone(),
                 t.selection,
