@@ -35,6 +35,8 @@ pub struct Settings {
     pub local_time: bool,
     /// The histogram above the entries is not shown.
     pub hide_timeline: bool,
+    /// The fields added to the summary line, as paths in an entry (`/jsonPayload/app`).
+    pub summary_fields: Vec<String>,
     pub tabs: Vec<SavedTab>,
     pub active: usize,
     /// The queries that were run, newest first.

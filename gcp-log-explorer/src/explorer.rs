@@ -4,7 +4,7 @@
 //! queries that were run.
 
 use crate::app::{Workspace, run};
-use crate::entry::{Entry, JsonLine, Kind, SeverityLook};
+use crate::entry::{Entry, JsonLine, Kind, SeverityLook, field_name};
 use crate::line_edit::{self, LineEdit};
 use crate::query_edit::{Did, QueryEdit};
 use crate::scrollbar::Scrollbar;
@@ -390,11 +390,15 @@ impl Workspace {
     /// Opens the tabs of the last run, or one empty tab.
     pub fn restore_tabs(&mut self, cx: &mut Context<Self>) {
         let mut saved = if self.settings.tabs.is_empty() { vec![SavedTab::default()] } else { self.settings.tabs.clone() };
-        // `GLE_PROJECT` (with `GLE_QUERY`, and `GLE_OPEN=n` to open the first n entries) starts
+        // `GLE_PROJECT` (with `GLE_QUERY`, `GLE_OPEN=n` to open the first n entries and `GLE_FIELDS`
+        // for the summary line's fields, comma separated) starts
         // on one tab of that project and leaves the saved tabs alone: a development aid.
         if let Ok(project) = std::env::var("GLE_PROJECT") {
             self.settings.frozen = true;
             self.settings.active = 0;
+            if let Ok(fields) = std::env::var("GLE_FIELDS") {
+                self.settings.summary_fields = fields.split(',').map(str::to_string).collect();
+            }
             saved = vec![SavedTab { project, query: std::env::var("GLE_QUERY").unwrap_or_default(), seconds: 3600, ..Default::default() }];
         }
         for tab in &saved {
@@ -1089,7 +1093,30 @@ impl Workspace {
                 .text_color(t.placeholder)
                 .child(div().flex().flex_none().justify_center().w(px(SEVERITY)).child("SEVERITY"))
                 .child(div().flex_none().w(px(TIME)).child("TIME"))
-                .child("SUMMARY");
+                .child("SUMMARY")
+                .children(self.settings.summary_fields.iter().enumerate().map(|(i, path)| {
+                    let path = path.clone();
+                    let name = field_name(&path);
+                    div()
+                        .id(("summary-field", i))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(3.))
+                        .h(px(18.))
+                        .px(px(6.))
+                        .rounded(px(theme::RADIUS))
+                        .bg(Tone::Accent.background(&t))
+                        .text_color(Tone::Accent.text(&t))
+                        .font_family(theme::MONO)
+                        .font_weight(FontWeight::NORMAL)
+                        .cursor_pointer()
+                        .hover(move |s| s.opacity(0.75))
+                        .tooltip(ui::tip(format!("Remove {name} from the summary line")))
+                        .child(name.clone())
+                        .child(ui::icon("x", 10., Tone::Accent.text(&t)))
+                        .on_click(cx.listener(move |this, _, _, cx| this.toggle_summary_field(&path, cx)))
+                }));
             let list = uniform_list(
                 ElementId::NamedInteger("results".into(), id),
                 tab.rows.len(),
@@ -1116,16 +1143,17 @@ impl Workspace {
         // A line of a uniform list is as wide as its content unless it is told its width.
         let width = f32::from(window.viewport_size().width) - if self.sidebar_open { theme::SIDEBAR } else { 0. };
         let local = self.settings.local_time;
+        let fields = &self.settings.summary_fields;
         let Some(tab) = self.tabs.iter().find(|tab| tab.id == id) else { return Vec::new() };
         let mut out = Vec::with_capacity(range.len());
         for index in range {
             let Some(row) = tab.rows.get(index).copied() else { continue };
             let at = |entry: usize| At { tab: id, index: entry, id: tab.entries[entry].id.clone() };
             out.push(match row {
-                Row::Entry(entry) => entry_row(&t, width, index, at(entry), &tab.entries[entry], local, cx),
+                Row::Entry(entry) => entry_row(&t, width, index, at(entry), &tab.entries[entry], fields, local, cx),
                 Row::Tools(entry) => tools_row(&t, width, index, at(entry), &tab.entries[entry], cx),
                 Row::Json(entry, line) => match tab.entries[entry].lines.get(line) {
-                    Some(json) => json_row(&t, width, index, at(entry), json, cx),
+                    Some(json) => json_row(&t, width, index, at(entry), json, fields.contains(&json.path), cx),
                     None => div().h(px(ROW)).into_any_element(),
                 },
                 Row::More => {
@@ -1183,7 +1211,7 @@ fn mini(id: &'static str, icon: &'static str, label: &'static str, t: &Theme) ->
         .child(label)
 }
 
-fn entry_row(t: &Theme, width: f32, index: usize, at: At, entry: &Entry, local: bool, cx: &mut Context<Workspace>) -> AnyElement {
+fn entry_row(t: &Theme, width: f32, index: usize, at: At, entry: &Entry, fields: &[String], local: bool, cx: &mut Context<Workspace>) -> AnyElement {
     let t = *t;
     let tone = entry.severity.tone();
     let tint = match tone {
@@ -1227,6 +1255,7 @@ fn entry_row(t: &Theme, width: f32, index: usize, at: At, entry: &Entry, local: 
         .child(mark)
         .child(div().flex_none().w(px(TIME)).text_color(t.muted).child(selectable(format!("{key}-time"), stamp(entry.time, local), t.selection).keep_cursor()))
         .children(entry.chips.iter().map(|(text, tone)| ui::badge(text.clone(), *tone, &t).font_family(theme::MONO)))
+        .children(entry.added(fields).into_iter().map(|text| ui::badge(text, Tone::Accent, &t).font_family(theme::MONO)))
         .child(div().flex_1().min_w_0().truncate().text_color(t.text).child(selectable(key, entry.summary.clone(), t.selection).keep_cursor()))
         .on_click(cx.listener(move |this, _, _, cx| {
             if let Some((tab, index)) = this.entry_at(&at) {
@@ -1276,7 +1305,7 @@ fn tools_row(t: &Theme, width: f32, index: usize, at: At, entry: &Entry, cx: &mu
         .into_any_element()
 }
 
-fn json_row(t: &Theme, width: f32, index: usize, at: At, line: &JsonLine, cx: &mut Context<Workspace>) -> AnyElement {
+fn json_row(t: &Theme, width: f32, index: usize, at: At, line: &JsonLine, added: bool, cx: &mut Context<Workspace>) -> AnyElement {
     let t = *t;
     let group = SharedString::from(format!("json-{index}"));
     let color = match line.kind {
@@ -1322,6 +1351,16 @@ fn json_row(t: &Theme, width: f32, index: usize, at: At, line: &JsonLine, cx: &m
                 ui::icon_button("hide", "minus", format!("Hide matching entries:  NOT {filter}"), Tone::Neutral, &t)
                     .on_click(cx.listener(move |this, _, _, cx| this.add_condition(&hide, cx))),
             );
+    }
+    if matches!(line.kind, Kind::Str | Kind::Num | Kind::Word) {
+        let path = line.path.clone();
+        let name = field_name(&path);
+        actions = actions.child(if added {
+            ui::icon_button("summary", "list", format!("Remove {name} from the summary line"), Tone::Accent, &t)
+        } else {
+            ui::icon_button("summary", "list", format!("Add {name} to the summary line"), Tone::Neutral, &t)
+        }
+        .on_click(cx.listener(move |this, _, _, cx| this.toggle_summary_field(&path, cx))));
     }
     if line.kind != Kind::Close {
         let raw = line.raw.clone();

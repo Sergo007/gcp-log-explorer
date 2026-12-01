@@ -364,6 +364,17 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Adds the field at `path` to every entry's summary line, or takes it out.
+    pub fn toggle_summary_field(&mut self, path: &str, cx: &mut Context<Self>) {
+        let fields = &mut self.settings.summary_fields;
+        match fields.iter().position(|field| field == path) {
+            Some(index) => drop(fields.remove(index)),
+            None => fields.push(path.to_string()),
+        }
+        self.settings.save();
+        cx.notify();
+    }
+
     pub fn toggle_timeline(&mut self, cx: &mut Context<Self>) {
         self.settings.hide_timeline = !self.settings.hide_timeline;
         self.settings.save();
@@ -400,6 +411,11 @@ impl Workspace {
         }
         add("Fold every open entry", "View", "unfold", run(|this, _, cx| this.close_entries(cx)));
         add("Timeline: show or hide", "View", "activity", run(|this, _, cx| this.toggle_timeline(cx)));
+        add("Summary line: remove the added fields", "View", "list", run(|this, _, cx| {
+            this.settings.summary_fields.clear();
+            this.settings.save();
+            cx.notify();
+        }));
         add("Switch theme", "View", "sun", run(|this, window, cx| this.cycle_appearance(window, cx)));
         add("Show times in UTC or in the local zone", "View", "clock", run(|this, _, cx| this.toggle_zone(cx)));
         add("Clear the query history", "View", "trash", run(|this, _, cx| {

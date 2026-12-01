@@ -140,7 +140,53 @@ fn sorted(value: Value) -> Value {
     }
 }
 
+/// The value at a line's path (`/labels/run.googleapis.com/x/id`). A field's name may itself
+/// hold a slash, so every field that the path can start with is tried.
+pub fn at<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
+    if path.is_empty() {
+        return Some(value);
+    }
+    let rest = path.strip_prefix('/')?;
+    match value {
+        Value::Object(fields) => fields.iter().find_map(|(name, child)| {
+            let rest = rest.strip_prefix(name.as_str())?;
+            if rest.is_empty() || rest.starts_with('/') { at(child, rest) } else { None }
+        }),
+        Value::Array(items) => {
+            let (index, rest) = rest.find('/').map_or((rest, ""), |cut| rest.split_at(cut));
+            at(items.get(index.parse::<usize>().ok()?)?, rest)
+        }
+        _ => None,
+    }
+}
+
+/// A field added to the summary line, named as LQL names it: `jsonPayload.app`.
+pub fn field_name(path: &str) -> String {
+    path.trim_start_matches('/').replace('/', ".")
+}
+
+/// The longest value shown in the summary line for an added field.
+const ADDED: usize = 80;
+
 impl Entry {
+    /// What the entry holds in the fields added to the summary line; a field it lacks is left out.
+    pub fn added(&self, fields: &[String]) -> Vec<SharedString> {
+        let mut out = Vec::new();
+        for path in fields {
+            let text = match at(&self.json, path) {
+                None | Some(Value::Null) => continue,
+                Some(Value::String(text)) => text.clone(),
+                Some(other) => other.to_string(),
+            };
+            let mut short: String = one_line(&text).chars().take(ADDED).collect();
+            if text.chars().count() > ADDED {
+                short.push('…');
+            }
+            out.push(short.into());
+        }
+        out
+    }
+
     pub fn new(json: Value) -> Entry {
         let json = sorted(json);
         let text = |key: &str| json.get(key).and_then(Value::as_str).unwrap_or_default();
@@ -315,6 +361,18 @@ fn walk(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn fields_added_to_the_summary() {
+        let entry = Entry::new(json!({
+            "jsonPayload": {"app": "pcc", "n": 3, "list": [{"id": "a"}], "none": null},
+            "labels": {"run.googleapis.com/kind": "job"},
+        }));
+        let fields = ["/jsonPayload/app", "/jsonPayload/missing", "/jsonPayload/n", "/jsonPayload/list/0/id", "/jsonPayload/none", "/labels/run.googleapis.com/kind"]
+            .map(String::from);
+        assert_eq!(entry.added(&fields), ["pcc", "3", "a", "job"]);
+        assert_eq!(field_name("/jsonPayload/app"), "jsonPayload.app");
+    }
 
     #[test]
     fn an_entry_is_summarized_by_its_payload() {

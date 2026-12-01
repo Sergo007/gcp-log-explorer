@@ -38,6 +38,8 @@ theme, the open tabs (project, query, range) and the last 40 queries.
 - **Stream**: follows new entries (asks every 3 s).
 - **Sidebar**: counts of the loaded entries by severity, resource type and log name (a click adds the condition), and
   the query history.
+- **Summary line fields**: the list button on a field of an open entry adds its value to every entry's summary line;
+  the same button, or the field's chip in the list header, removes it.
 - **Timeline**: a histogram of the loaded entries, hidden and shown with ⇧⌘H or the link under the query; **Open in the Cloud console** opens the same query there.
 
 ## Keys (Ctrl in place of ⌘ off macOS)
