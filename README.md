@@ -1,0 +1,75 @@
+# gcp_log_explorer
+
+A native Logs Explorer for Google Cloud Logging: what the Cloud console's Logs Explorer page does, in one
+desktop window. Built the way `trnzt-admin` is (`cybx-plutform-admin-panel`): drawn with
+[GPUI Fast](https://github.com/longbridge/gpui-fast), no web view, Zed's look (One Dark / One Light, IBM Plex Sans,
+Lilex). The Google clients are the [Google Cloud Client Libraries for Rust](https://github.com/googleapis/google-cloud-rust)
+(`google-cloud-logging-v2`, `google-cloud-resourcemanager-v3`, `google-cloud-auth`), async on a tokio runtime that
+runs beside GPUI's executor (`src/gpui_tokio.rs`).
+
+```bash
+cargo run --release
+cargo run -- --check [project]   # no window: sign in, list projects, read a page of entries (prints no payload)
+```
+
+## Credentials
+
+gcloud's, nothing else is asked for:
+
+1. Application Default Credentials (`gcloud auth application-default login`, or `GOOGLE_APPLICATION_CREDENTIALS`);
+2. without them, the account signed in to the CLI (`gcloud auth print-access-token`, asked again every five minutes).
+
+The command palette switches between the two; `GLE_AUTH=adc|gcloud` forces one. The account needs
+`logging.logEntries.list` on the project (Logs Viewer) and, to list projects, `resourcemanager.projects.get`.
+No token and no log entry is written to disk; `settings.json` in the config folder (`gcp-log-explorer/`) keeps the
+theme, the open tabs (project, query, range) and the last 40 queries.
+
+## What it does
+
+- **Tabs**: each is a query of its own (project, query, range, results).
+- **Project**: a select of every project the account sees, with its folder; type to filter, or type an id and press Enter.
+- **Time range**: the last 1 minute … 30 days, or type one (`90m`, `36h`, `10d`). "Show ±5 min around" on an entry
+  looks around its time.
+- **Severity**, **Log name** (the project's logs, added as `log_id("…")`), **Search all fields**.
+- **Query editor**: several lines of the Logging query language; `--` comments, a line is commented out with ⌘/.
+- **Entries**: newest first, 300 a page, older pages load as the list is scrolled. HTTP requests and audit logs get
+  their summary chips. A click opens the entry as a JSON tree: fold fields, copy a value or the entry, and
+  **Show / Hide matching entries** on any value adds `path="value"` (or `NOT …`) to the query.
+- **Stream**: follows new entries (asks every 3 s).
+- **Sidebar**: counts of the loaded entries by severity, resource type and log name (a click adds the condition), and
+  the query history.
+- **Histogram** of the loaded entries; **Open in the Cloud console** opens the same query there.
+
+## Keys (Ctrl in place of ⌘ off macOS)
+
+| Key | What |
+| --- | --- |
+| ⌘↵, ⌘R | Run the query |
+| ⌘/ | Comment the line out, or back in |
+| ⌘L | Edit the query |
+| ⌘⇧S | Start or stop the stream |
+| ⌘K, ⌘P | Open a project, run a command |
+| ⌘T, ⌘W, Ctrl+Tab | New tab, close tab, next tab |
+| ⌘B | Toggle the sidebar |
+
+## What differs from the console
+
+- The total number of matching entries and the histogram of the whole range are not shown: the public API does not
+  give them. The histogram and the field counts are of the entries loaded so far.
+- In the query editor a selection stays inside one line (⌘A selects the whole query).
+- Severity is "this and higher", not a set.
+
+## Layout
+
+```
+src/
+  main.rs         the window, `--check`
+  app.rs          state, background jobs, title bar, tabs, status bar, palette
+  explorer.rs     a tab's page: toolbar, editor, histogram, entries, sidebar
+  entry.rs        an entry's summary, its JSON lines, the query language
+  query_edit.rs   the multi-line query editor
+  gcp.rs          credentials, projects, entries (google-cloud-rust)
+  gpui_tokio.rs, widgets.rs, ui.rs, theme.rs, line_edit.rs, scrollbar.rs, selectable.rs   from trnzt-admin
+```
+
+Rust 1.98 (`rust-toolchain.toml`); GPUI Fast is pinned to 0.1.13, the version trnzt-admin is tested with.
