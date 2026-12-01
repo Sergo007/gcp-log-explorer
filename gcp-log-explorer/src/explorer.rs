@@ -852,6 +852,7 @@ impl Workspace {
 
     fn editor(&mut self, id: u64, width: f32, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
+        let hidden = self.settings.hide_timeline;
         let Some(tab) = self.tab_by_id(id) else { return div() };
         // How many characters fit a line: its width over the monospace font's advance.
         tab.editor.show(((width - 24. - GUTTER - 20.) / 7.4).max(20.) as usize);
@@ -968,6 +969,12 @@ impl Workspace {
                         .text_color(t.placeholder)
                         .child(div().px(px(4.)).child(format!("{m}↵ run  ·  {m}/ comment a line out  ·  {m}L edit the query")))
                         .child(div().flex_1())
+                        .child(link("query-timeline", "activity", if hidden { "Show the timeline" } else { "Hide the timeline" }).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.toggle_timeline(cx);
+                            }),
+                        ))
                         .child(link("query-clear", "x", "Clear").on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             if let Some(tab) = this.tab_by_id(id) {
@@ -994,7 +1001,7 @@ impl Workspace {
         let t = self.theme;
         let local = self.settings.local_time;
         let tab = self.tabs.iter().find(|tab| tab.id == id)?;
-        if tab.entries.is_empty() {
+        if tab.entries.is_empty() || self.settings.hide_timeline {
             return None;
         }
         let most = tab.histogram.iter().map(|(count, _)| *count).max().unwrap_or(0).max(1) as f32;
@@ -1080,7 +1087,7 @@ impl Workspace {
                 .text_size(px(theme::TINY))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(t.placeholder)
-                .child(div().flex_none().w(px(18.)))
+                .child(div().flex().flex_none().justify_center().w(px(SEVERITY)).child("SEVERITY"))
                 .child(div().flex_none().w(px(TIME)).child("TIME"))
                 .child("SUMMARY");
             let list = uniform_list(
@@ -1140,6 +1147,8 @@ impl Workspace {
 
 /// The width of the time column.
 const TIME: f32 = 190.;
+/// The severity column.
+const SEVERITY: f32 = 58.;
 
 fn capitalized(name: &str) -> String {
     let mut chars = name.chars();
@@ -1187,13 +1196,15 @@ fn entry_row(t: &Theme, width: f32, index: usize, at: At, entry: &Entry, local: 
         .flex_none()
         .items_center()
         .justify_center()
-        .size(px(18.))
+        .w(px(SEVERITY))
+        .h(px(18.))
         .rounded(px(theme::RADIUS))
+        .font_family(theme::FONT)
         .text_size(px(theme::TINY))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(tone.text(&t))
         .when(entry.severity != Severity::Default, |d| d.bg(tone.background(&t)))
-        .child(entry.severity.letter());
+        .child(entry.severity.label());
     let key = format!("entry-{}-{index}", at.tab);
     div()
         .id(row_id(index))
@@ -1332,7 +1343,8 @@ fn json_row(t: &Theme, width: f32, index: usize, at: At, line: &JsonLine, cx: &m
         .bg(t.surface)
         .font_family(theme::MONO)
         .text_size(px(theme::SMALL))
-        .hover(move |s| s.bg(t.element_hover.opacity(0.6)))
+        // The rows sit on `surface`, where `element_hover` is nearly the same shade.
+        .hover(move |s| s.bg(t.element_selected.opacity(0.7)))
         .child(fold)
         .when_some(line.key.clone(), |d, key| d.child(div().flex_none().text_color(t.text).child(format!("{key}:"))))
         .child(

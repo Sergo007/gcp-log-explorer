@@ -21,7 +21,7 @@ use std::time::Duration;
 
 actions!(
     gcp_log_explorer,
-    [Quit, NewTab, CloseTab, NextTab, PreviousTab, RunQuery, ToggleComment, ToggleStream, FocusQuery, CommandPalette, ToggleSidebar]
+    [Quit, NewTab, CloseTab, NextTab, PreviousTab, RunQuery, ToggleComment, ToggleStream, FocusQuery, CommandPalette, ToggleSidebar, ToggleTimeline]
 );
 
 /// Something a click does.
@@ -364,6 +364,12 @@ impl Workspace {
         cx.notify();
     }
 
+    pub fn toggle_timeline(&mut self, cx: &mut Context<Self>) {
+        self.settings.hide_timeline = !self.settings.hide_timeline;
+        self.settings.save();
+        cx.notify();
+    }
+
     /// What the palette offers for the typed text.
     fn palette_commands(&self) -> Vec<(SharedString, SharedString, &'static str, Run)> {
         let mut all: Vec<(SharedString, SharedString, &'static str, Run)> = Vec::new();
@@ -393,6 +399,7 @@ impl Workspace {
             add(&format!("Last {label}"), "Time range", "clock", run(move |this, _, cx| this.set_range(explorer::Range::Last(seconds), cx)));
         }
         add("Fold every open entry", "View", "unfold", run(|this, _, cx| this.close_entries(cx)));
+        add("Timeline: show or hide", "View", "activity", run(|this, _, cx| this.toggle_timeline(cx)));
         add("Switch theme", "View", "sun", run(|this, window, cx| this.cycle_appearance(window, cx)));
         add("Show times in UTC or in the local zone", "View", "clock", run(|this, _, cx| this.toggle_zone(cx)));
         add("Clear the query history", "View", "trash", run(|this, _, cx| {
@@ -900,6 +907,7 @@ impl Render for Workspace {
                 this.sidebar_open = !this.sidebar_open;
                 cx.notify();
             }))
+            .on_action(cx.listener(|this, _: &ToggleTimeline, _, cx| this.toggle_timeline(cx)))
             // A press anywhere drops the selected text; a press in text then starts a new one.
             .capture_any_mouse_down(cx.listener(|_, _, _, cx| {
                 if selectable::clear() {
@@ -953,6 +961,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(if mac { "cmd-shift-p" } else { "ctrl-shift-p" }, CommandPalette, None),
         KeyBinding::new(if mac { "cmd-p" } else { "ctrl-p" }, CommandPalette, None),
         KeyBinding::new(if mac { "cmd-b" } else { "ctrl-b" }, ToggleSidebar, None),
+        KeyBinding::new(if mac { "cmd-shift-h" } else { "ctrl-shift-h" }, ToggleTimeline, None),
         KeyBinding::new("ctrl-tab", NextTab, None),
         KeyBinding::new("ctrl-shift-tab", PreviousTab, None),
     ];

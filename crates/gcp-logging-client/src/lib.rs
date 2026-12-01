@@ -136,6 +136,7 @@ impl Gcp {
                     .iter()
                     .map(|entry| serde_json::to_value(entry).unwrap_or(Value::Null))
                     .filter(Value::is_object)
+                    .map(named)
                     .collect();
                 return Ok(Page { entries, next });
             }
@@ -161,5 +162,27 @@ impl Gcp {
             }
         }
         Ok(names)
+    }
+}
+
+/// The SDK writes an entry's severity as its number (200); the console and LQL name it (INFO).
+fn named(mut entry: Value) -> Value {
+    if let Some(severity) = entry.get_mut("severity")
+        && let Some(name) = severity.as_i64().and_then(Severity::from_number).map(Severity::name)
+    {
+        *severity = Value::String(name.to_string());
+    }
+    entry
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn severity_numbers_become_names() {
+        assert_eq!(named(serde_json::json!({"severity": 500}))["severity"], "ERROR");
+        assert_eq!(named(serde_json::json!({"severity": 250}))["severity"], "INFO");
+        assert_eq!(named(serde_json::json!({"severity": "WARNING"}))["severity"], "WARNING");
     }
 }

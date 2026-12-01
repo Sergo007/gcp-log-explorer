@@ -38,7 +38,7 @@ theme, the open tabs (project, query, range) and the last 40 queries.
 - **Stream**: follows new entries (asks every 3 s).
 - **Sidebar**: counts of the loaded entries by severity, resource type and log name (a click adds the condition), and
   the query history.
-- **Histogram** of the loaded entries; **Open in the Cloud console** opens the same query there.
+- **Timeline**: a histogram of the loaded entries, hidden and shown with ⇧⌘H or the link under the query; **Open in the Cloud console** opens the same query there.
 
 ## Keys (Ctrl in place of ⌘ off macOS)
 
@@ -51,6 +51,7 @@ theme, the open tabs (project, query, range) and the last 40 queries.
 | ⌘K, ⌘P | Open a project, run a command |
 | ⌘T, ⌘W, Ctrl+Tab | New tab, close tab, next tab |
 | ⌘B | Toggle the sidebar |
+| ⇧⌘H | Show or hide the timeline |
 
 ## What differs from the console
 

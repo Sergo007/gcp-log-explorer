@@ -33,6 +33,8 @@ pub struct Settings {
     pub appearance: Appearance,
     /// Times in the local zone instead of UTC.
     pub local_time: bool,
+    /// The histogram above the entries is not shown.
+    pub hide_timeline: bool,
     pub tabs: Vec<SavedTab>,
     pub active: usize,
     /// The queries that were run, newest first.
@@ -61,7 +63,10 @@ impl Settings {
         if query.trim().is_empty() {
             return;
         }
-        let past = Past { project: project.to_string(), query: query.to_string() };
+        let past = Past {
+            project: project.to_string(),
+            query: query.to_string(),
+        };
         self.history.retain(|other| *other != past);
         self.history.insert(0, past);
         self.history.truncate(HISTORY);

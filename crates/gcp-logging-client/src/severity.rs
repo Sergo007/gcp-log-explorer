@@ -40,6 +40,12 @@ impl Severity {
         }
     }
 
+    /// The severity of a `LogSeverity` number; one between two levels counts as the lower.
+    pub fn from_number(number: i64) -> Option<Severity> {
+        let level = usize::try_from(number).ok()? / 100;
+        Severity::ALL.get(level).copied()
+    }
+
     pub fn from_name(name: &str) -> Option<Severity> {
         Severity::ALL.into_iter().find(|s| s.name().eq_ignore_ascii_case(name.trim()))
     }

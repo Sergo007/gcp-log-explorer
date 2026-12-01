@@ -12,23 +12,23 @@ use std::rc::Rc;
 
 /// How a severity is drawn.
 pub trait SeverityLook {
-    /// The mark in the list's first column.
-    fn letter(self) -> &'static str;
+    /// The word in the list's first column.
+    fn label(self) -> &'static str;
     fn tone(self) -> Tone;
 }
 
 impl SeverityLook for Severity {
-    fn letter(self) -> &'static str {
+    fn label(self) -> &'static str {
         match self {
             Severity::Default => "·",
-            Severity::Debug => "D",
-            Severity::Info => "I",
-            Severity::Notice => "N",
-            Severity::Warning => "W",
-            Severity::Error => "E",
-            Severity::Critical => "C",
-            Severity::Alert => "A",
-            Severity::Emergency => "!",
+            Severity::Debug => "DEBUG",
+            Severity::Info => "INFO",
+            Severity::Notice => "NOTICE",
+            Severity::Warning => "WARN",
+            Severity::Error => "ERROR",
+            Severity::Critical => "CRIT",
+            Severity::Alert => "ALERT",
+            Severity::Emergency => "EMERG",
         }
     }
 

@@ -42,6 +42,7 @@ fn menus() -> Vec<Menu> {
             items: vec![
                 MenuItem::action("Project or Command…", app::CommandPalette),
                 MenuItem::action("Toggle Sidebar", app::ToggleSidebar),
+                MenuItem::action("Toggle Timeline", app::ToggleTimeline),
                 MenuItem::separator(),
                 MenuItem::action("New Tab", app::NewTab),
                 MenuItem::action("Next Tab", app::NextTab),
