@@ -66,8 +66,8 @@ pub struct Workspace {
     pub tabs: Vec<Tab>,
     pub active: usize,
     pub sidebar_open: bool,
-    /// The sidebar's sections that are closed: fields, history.
-    pub collapsed: [bool; 2],
+    /// The sidebar's sections that are closed: fields, history, summary line.
+    pub collapsed: [bool; 3],
     pub focus: FocusHandle,
     pub fields: HashMap<SharedString, Field>,
     pub dropdown: Option<Dropdown>,
@@ -111,7 +111,7 @@ impl Workspace {
             tabs: Vec::new(),
             active: 0,
             sidebar_open: true,
-            collapsed: [false, false],
+            collapsed: [false, false, false],
             focus,
             fields: HashMap::new(),
             dropdown: None,
@@ -341,6 +341,10 @@ impl Workspace {
         if matches!(self.auth, Auth::SignedIn) {
             explorer::tick(self, cx);
         }
+        // The quota's count falls as its requests leave the minute.
+        if self.gcp.as_ref().is_some_and(|gcp| gcp.quota().used > 0) {
+            cx.notify();
+        }
     }
 
     /// Escape closes the topmost thing that is open.
@@ -370,6 +374,34 @@ impl Workspace {
         }
         self.settings.save();
         cx.notify();
+    }
+
+    /// Adds the field typed in the sidebar to the summary line.
+    pub fn add_typed_summary_field(&mut self, cx: &mut Context<Self>) {
+        let typed = self.text("summary-add");
+        if typed.trim().is_empty() {
+            return;
+        }
+        match crate::entry::field_path(&typed) {
+            Some(path) => {
+                if !self.settings.summary_fields.contains(&path) {
+                    self.settings.summary_fields.push(path);
+                    self.settings.save();
+                }
+                self.set_text("summary-add", "", cx);
+            }
+            None => self.toast(Tone::Warning, "Name a field as the query does: jsonPayload.app, resource.labels.service_name.", cx),
+        }
+        cx.notify();
+    }
+
+    /// Moves a field of the summary line one place towards its start.
+    pub fn raise_summary_field(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index > 0 && index < self.settings.summary_fields.len() {
+            self.settings.summary_fields.swap(index - 1, index);
+            self.settings.save();
+            cx.notify();
+        }
     }
 
     pub fn toggle_timeline(&mut self, cx: &mut Context<Self>) {
@@ -644,6 +676,32 @@ impl Workspace {
             .when_some(status, |d, status| d.child(div().text_color(t.placeholder).child(status)))
             .child(working)
             .child(div().flex_1())
+            .children(self.gcp.as_ref().map(|gcp| {
+                let quota = gcp.quota();
+                let color = if quota.refused || quota.used >= quota.limit {
+                    t.error
+                } else if quota.used * 10 >= quota.limit * 7 {
+                    t.warning
+                } else {
+                    t.muted
+                };
+                let frees = quota.frees_in.map(|left| format!(" The oldest one leaves the minute in {} s.", left.as_secs() + 1)).unwrap_or_default();
+                let refused = if quota.refused { " Logging refused the last request for quota." } else { "" };
+                div()
+                    .id("quota")
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .px(px(5.))
+                    .h(px(20.))
+                    .text_color(color)
+                    .child(ui::icon("activity", 12., color))
+                    .child(format!("Quota {}/{}", quota.used, quota.limit))
+                    .tooltip(ui::tip(format!(
+                        "Read requests this window sent to Cloud Logging in the last minute, of the {} a project may make by default.{refused}{frees} Other programs reading with the same project's quota are not counted.",
+                        quota.limit
+                    )))
+            }))
             .child(
                 small("zone")
                     .child(ui::icon("clock", 12., t.muted))
@@ -863,7 +921,7 @@ impl Render for Workspace {
             .children(self.auth_banner(cx))
             .child(div().flex().flex_col().flex_1().min_h_0().bg(t.editor).child(page));
         let title_bar = self.title_bar(window, cx);
-        let sidebar = self.sidebar_open.then(|| explorer::sidebar(self, cx));
+        let sidebar = self.sidebar_open.then(|| explorer::sidebar(self, window, cx));
         let status_bar = self.status_bar(cx);
         let palette = self.palette_overlay(window, cx);
         let menu = self.floating_menu(window, cx);

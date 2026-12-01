@@ -39,11 +39,13 @@ theme, the open tabs (project, query, range) and the last 40 queries.
 - **Stream**: follows new entries (asks every 3 s).
 - **Sidebar**: counts of the loaded entries by severity, resource type and log name (a click adds the condition), and
   the query history.
-- **Summary line fields**: the list button on a field of an open entry adds its value to every entry's summary line;
-  the same button, or the field's chip in the list header, removes it.
+- **Summary line fields**: the list button on a field of an open entry adds its value to every entry's summary line.
+  The sidebar's **Summary line** section manages them: type a field to add it (`jsonPayload.app`), reorder, remove.
 - **Time fields**: a field holding a time gets a clock button that offers ranges around it (±1 s … ±1 h, or only
   before or after; a typed `30s`, `-10m`, `+2h` works too) and writes the chosen one into the query in place of the
   field's earlier range. A field holding a date gets that day.
+- **Quota**: the status bar counts the read requests the window sent to Logging in the last minute against the default
+  60 per minute (what other programs use of the same quota is not counted), and turns red when Logging refuses one.
 - **Timeline**: a histogram of the loaded entries, hidden and shown with ⇧⌘H or the link under the query; **Open in the Cloud console** opens the same query there.
 
 ## Keys (Ctrl in place of ⌘ off macOS)

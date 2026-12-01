@@ -151,8 +151,12 @@ pub fn at<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
     let rest = path.strip_prefix('/')?;
     match value {
         Value::Object(fields) => fields.iter().find_map(|(name, child)| {
-            let rest = rest.strip_prefix(name.as_str())?;
-            if rest.is_empty() || rest.starts_with('/') { at(child, rest) } else { None }
+            // A path that was typed has a slash for every dot of a name (`field_path`).
+            let typed = name.contains('.').then(|| name.replace('.', "/"));
+            [Some(name.as_str()), typed.as_deref()].into_iter().flatten().find_map(|name| {
+                let rest = rest.strip_prefix(name)?;
+                if rest.is_empty() || rest.starts_with('/') { at(child, rest) } else { None }
+            })
         }),
         Value::Array(items) => {
             let (index, rest) = rest.find('/').map_or((rest, ""), |cut| rest.split_at(cut));
@@ -165,6 +169,15 @@ pub fn at<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
 /// A field added to the summary line, named as LQL names it: `jsonPayload.app`.
 pub fn field_name(path: &str) -> String {
     path.trim_start_matches('/').replace('/', ".")
+}
+
+/// The path of a field as it is typed: `jsonPayload.app`, `labels."run.googleapis.com/kind"`, or
+/// already a path (`/jsonPayload/app`).
+pub fn field_path(typed: &str) -> Option<String> {
+    let typed = typed.trim().replace('"', "");
+    let path = if typed.starts_with('/') { typed } else { format!("/{}", typed.replace('.', "/")) };
+    let whole = path.len() > 1 && !path.ends_with('/') && !path.contains("//") && !path.contains(char::is_whitespace);
+    whole.then_some(path)
 }
 
 /// The longest value shown in the summary line for an added field.
@@ -375,6 +388,13 @@ mod tests {
             .map(String::from);
         assert_eq!(entry.added(&fields), ["pcc", "3", "a", "job"]);
         assert_eq!(field_name("/jsonPayload/app"), "jsonPayload.app");
+        // Typed by hand: dots, quotes, a name that holds dots and a slash.
+        assert_eq!(field_path(" jsonPayload.app ").as_deref(), Some("/jsonPayload/app"));
+        assert_eq!(field_path("/jsonPayload/app").as_deref(), Some("/jsonPayload/app"));
+        assert_eq!(field_path("a..b"), None);
+        assert_eq!(field_path("  "), None);
+        let typed = field_path("labels.\"run.googleapis.com/kind\"").unwrap();
+        assert_eq!(entry.added(&[typed]), ["job"]);
     }
 
     #[test]

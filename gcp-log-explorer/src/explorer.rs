@@ -100,6 +100,11 @@ fn with_range(query: &str, path: &str, range: &str) -> String {
     lines.join("\n")
 }
 
+/// A field's own name, without the path to it: `patientId` of `/jsonPayload/data/patientId`.
+fn short_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
 /// The ranges offered around a time held by a field. What is typed instead is read the same
 /// way: `30s` or `±30s` is that far both ways, `-10m` only before, `+10m` only after.
 const REACHES: [(&str, &str); 12] = [
@@ -1170,7 +1175,7 @@ impl Workspace {
                         .cursor_pointer()
                         .hover(move |s| s.opacity(0.75))
                         .tooltip(ui::tip(format!("Remove {name} from the summary line")))
-                        .child(name.clone())
+                        .child(short_name(&path).to_string())
                         .child(ui::icon("x", 10., Tone::Accent.text(&t)))
                         .on_click(cx.listener(move |this, _, _, cx| this.toggle_summary_field(&path, cx)))
                 }));
@@ -1494,7 +1499,7 @@ fn more_row(t: &Theme, width: f32, index: usize, tab: u64, loading: bool, stalle
 
 // The sidebar
 
-pub fn sidebar(ws: &mut Workspace, cx: &mut Context<Workspace>) -> Div {
+pub fn sidebar(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) -> Div {
     let t = ws.theme;
     let section = |index: usize, title: &'static str, collapsed: bool, cx: &mut Context<Workspace>| {
         div()
@@ -1557,6 +1562,62 @@ pub fn sidebar(ws: &mut Workspace, cx: &mut Context<Workspace>) -> Div {
                         .on_click(cx.listener(move |this, _, _, cx| this.add_condition(&condition, cx))),
                 );
             }
+        }
+    }
+    column = column.child(div().flex_none().h(px(10.))).child(section(2, "Summary line", ws.collapsed[2], cx));
+    if !ws.collapsed[2] {
+        let add = ws.input(
+            "summary-add",
+            "Add a field: jsonPayload.app",
+            Input { mono: true, on_enter: Some(run(|this, _, cx| this.add_typed_summary_field(cx))), ..Default::default() },
+            window,
+            cx,
+        );
+        column = column.child(div().flex().flex_none().pl(px(25.)).pr(px(10.)).py(px(4.)).child(add));
+        if ws.settings.summary_fields.is_empty() {
+            column = column.child(hint("Fields whose values every entry shows before its summary. Add one here, or with the list button on a field of an open entry."));
+        }
+        let count = ws.settings.summary_fields.len();
+        for (index, path) in ws.settings.summary_fields.iter().enumerate() {
+            let name = field_name(path);
+            let path = path.clone();
+            column = column.child(
+                item(ElementId::NamedInteger("summary-item".into(), index as u64))
+                    .h(px(38.))
+                    .cursor_default()
+                    .pr(px(6.))
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .id(("summary-name", index))
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().truncate().font_family(theme::MONO).text_size(px(theme::SMALL)).text_color(t.text).child(short_name(&path).to_string()))
+                            .child(div().truncate().font_family(theme::MONO).text_size(px(theme::TINY)).text_color(t.placeholder).child(name.clone()))
+                            .tooltip(ui::tip(name.clone())),
+                    )
+                    .when(index > 0, |d| {
+                        d.child(
+                            ui::icon_button(format!("summary-up-{index}"), "sort-up", "Show it earlier in the line", Tone::Neutral, &t)
+                                .on_click(cx.listener(move |this, _, _, cx| this.raise_summary_field(index, cx))),
+                        )
+                    })
+                    .child(
+                        ui::icon_button(format!("summary-remove-{index}"), "x", format!("Remove {name} from the summary line"), Tone::Neutral, &t)
+                            .on_click(cx.listener(move |this, _, _, cx| this.toggle_summary_field(&path, cx))),
+                    ),
+            );
+        }
+        if count > 1 {
+            column = column.child(
+                item("summary-clear".into()).text_size(px(theme::TINY)).text_color(t.placeholder).child("Remove all").on_click(cx.listener(|this, _, _, cx| {
+                    this.settings.summary_fields.clear();
+                    this.settings.save();
+                    cx.notify();
+                })),
+            );
         }
     }
     column = column.child(div().flex_none().h(px(10.))).child(section(1, "History", ws.collapsed[1], cx));

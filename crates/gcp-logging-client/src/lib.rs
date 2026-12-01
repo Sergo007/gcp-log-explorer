@@ -11,7 +11,9 @@ use google_cloud_gax::paginator::ItemPaginator;
 use google_cloud_logging_v2::client::LoggingServiceV2;
 use google_cloud_resourcemanager_v3::client::{Folders, Projects};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 pub use gcp_auth::Source;
 pub use severity::Severity;
@@ -26,6 +28,30 @@ pub struct Project {
     pub name: String,
     /// The display name of the folder it is in, when it is in one that can be read.
     pub folder: String,
+}
+
+/// Read requests (`entries.list`, `logs.list`) a project may make to Logging in a minute, unless
+/// its quota was changed.
+pub const READS_PER_MINUTE: usize = 60;
+const MINUTE: Duration = Duration::from_secs(60);
+
+/// The read requests these clients made in the last minute, and the last one refused for quota.
+#[derive(Default)]
+struct Meter {
+    reads: VecDeque<Instant>,
+    refused: Option<Instant>,
+}
+
+/// How much of the read quota these clients used in the last minute. Other programs that read
+/// the same project's logs use the same quota and are not counted.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Quota {
+    pub used: usize,
+    pub limit: usize,
+    /// Logging refused a request for quota within the last minute, and answered none since.
+    pub refused: bool,
+    /// When the oldest counted request leaves the minute.
+    pub frees_in: Option<Duration>,
 }
 
 /// One answer of `entries.list`: entries as the JSON the Cloud console shows.
@@ -44,6 +70,7 @@ pub struct Gcp {
     pub source: Source,
     /// The account's e-mail, when it is known.
     pub account: Option<String>,
+    meter: Arc<Mutex<Meter>>,
 }
 
 /// A failure, worded for the person: the service's status and message when it sent one.
@@ -75,7 +102,44 @@ impl Gcp {
             folders: Folders::builder().with_credentials(credentials).build().await.map_err(failed)?,
             source,
             account,
+            meter: Arc::default(),
         })
+    }
+
+    /// Counts a read request about to be sent.
+    fn read(&self) {
+        let mut meter = self.meter.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        while meter.reads.front().is_some_and(|at| now.duration_since(*at) >= MINUTE) {
+            meter.reads.pop_front();
+        }
+        meter.reads.push_back(now);
+    }
+
+    /// A read was answered: the quota has room again, whatever was refused before.
+    fn answered(&self) {
+        self.meter.lock().unwrap_or_else(|e| e.into_inner()).refused = None;
+    }
+
+    /// Words a failed read, and notes when it was the quota that refused it.
+    fn failed(&self, error: &google_cloud_gax::error::Error) -> String {
+        if error.status().is_some_and(|status| status.code == google_cloud_gax::error::rpc::Code::ResourceExhausted) {
+            self.meter.lock().unwrap_or_else(|e| e.into_inner()).refused = Some(Instant::now());
+        }
+        explain(error)
+    }
+
+    /// The read quota as these clients used it in the last minute.
+    pub fn quota(&self) -> Quota {
+        let meter = self.meter.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        let recent = |at: &&Instant| now.duration_since(**at) < MINUTE;
+        Quota {
+            used: meter.reads.iter().filter(recent).count(),
+            limit: READS_PER_MINUTE,
+            refused: meter.refused.as_ref().is_some_and(|at| now.duration_since(*at) < MINUTE),
+            frees_in: meter.reads.iter().find(recent).map(|at| MINUTE.saturating_sub(now.duration_since(*at))),
+        }
     }
 
     /// Every active project the account can see, sorted by id, with its folder's name.
@@ -128,7 +192,9 @@ impl Gcp {
             if let Some(token) = token.take() {
                 request = request.set_page_token(token);
             }
-            let answer = request.send().await.map_err(|e| explain(&e))?;
+            self.read();
+            let answer = request.send().await.map_err(|e| self.failed(&e))?;
+            self.answered();
             let next = Some(answer.next_page_token).filter(|t| !t.is_empty());
             if !answer.entries.is_empty() || next.is_none() {
                 let entries = answer
@@ -154,7 +220,9 @@ impl Gcp {
             if !token.is_empty() {
                 request = request.set_page_token(token);
             }
-            let answer = request.send().await.map_err(|e| explain(&e))?;
+            self.read();
+            let answer = request.send().await.map_err(|e| self.failed(&e))?;
+            self.answered();
             names.extend(answer.log_names);
             token = answer.next_page_token;
             if token.is_empty() {
