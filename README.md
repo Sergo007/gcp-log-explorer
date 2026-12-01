@@ -41,6 +41,9 @@ theme, the open tabs (project, query, range) and the last 40 queries.
   the query history.
 - **Summary line fields**: the list button on a field of an open entry adds its value to every entry's summary line.
   The sidebar's **Summary line** section manages them: type a field to add it (`jsonPayload.app`), reorder, remove.
+- **Long strings**: in an open entry a string with several lines (a traceback) shows each of them on its own line,
+  and a line longer than the window goes on in the next one, as in the console. It stays one value: the pointer over any
+  of its lines lights them all, and the buttons on its first line act on the whole string.
 - **Time fields**: a field holding a time gets a clock button that offers ranges around it (±1 s … ±1 h, or only
   before or after; a typed `30s`, `-10m`, `+2h` works too) and writes the chosen one into the query in place of the
   field's earlier range. A field holding a date gets that day.

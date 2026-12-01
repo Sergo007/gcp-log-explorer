@@ -51,6 +51,8 @@ pub enum Kind {
     Folded,
     Close,
     Str,
+    /// A further line of a string that is long or has several lines.
+    More,
     Num,
     /// `true`, `false`, `null`.
     Word,
@@ -73,6 +75,8 @@ pub struct JsonLine {
     pub filter: Option<String>,
     /// The field's LQL path when its value is a date or a time: a range can be asked around it.
     pub time: Option<String>,
+    /// The line is one of several that show one string.
+    pub spans: bool,
 }
 
 pub struct Entry {
@@ -91,6 +95,35 @@ pub struct Entry {
     pub folded: HashSet<String>,
     /// The JSON's lines while the entry is open.
     pub lines: Rc<Vec<JsonLine>>,
+    /// The characters a line of the JSON has room for: longer strings go on in further lines.
+    room: usize,
+}
+
+/// The lines one string is shown in at most.
+const STRING_LINES: usize = 500;
+
+/// A string as the open entry shows it: quoted, a line for each of its lines, and those longer
+/// than `room` characters broken (after a space when one is near).
+fn wrapped(text: &str, room: usize) -> Vec<String> {
+    let room = room.max(1);
+    let shown = format!("\"{}\"", text.replace("\r\n", "\n"));
+    let mut out = Vec::new();
+    for line in shown.split('\n') {
+        let chars: Vec<char> = line.chars().flat_map(|c| std::iter::repeat_n(if c.is_control() { ' ' } else { c }, if c == '\t' { 4 } else { 1 })).collect();
+        let mut rest = &chars[..];
+        while rest.len() > room {
+            let cut = rest[..room].iter().rposition(|c| *c == ' ').filter(|at| *at >= room / 2).map_or(room, |at| at + 1);
+            out.push(rest[..cut].iter().collect());
+            rest = &rest[cut..];
+        }
+        out.push(rest.iter().collect());
+        if out.len() >= STRING_LINES {
+            out.truncate(STRING_LINES);
+            out.push("…".to_string());
+            break;
+        }
+    }
+    out
 }
 
 /// The summary is one line of the list: a long payload is cut.
@@ -268,6 +301,7 @@ impl Entry {
             open: false,
             folded: HashSet::new(),
             lines: Rc::default(),
+            room: 100,
             json,
         }
     }
@@ -298,12 +332,22 @@ impl Entry {
         self.lay_out();
     }
 
+    /// Tells how many characters a line has room for; true when the lines changed with it.
+    pub fn fit(&mut self, room: usize) -> bool {
+        if self.room == room {
+            return false;
+        }
+        self.room = room;
+        self.lay_out();
+        self.open
+    }
+
     fn lay_out(&mut self) {
         let mut lines = Vec::new();
         if self.open {
             if let Some(fields) = self.json.as_object() {
                 for (key, value) in fields {
-                    walk(value, Some(key.as_str().into()), 0, &format!("/{key}"), Some(segment(key)), &self.folded, &mut lines);
+                    walk(value, Some(key.as_str().into()), 0, &format!("/{key}"), Some(segment(key)), &self.folded, self.room, &mut lines);
                 }
             }
         }
@@ -322,20 +366,36 @@ fn walk(
     path: &str,
     lql: Option<String>,
     folded: &HashSet<String>,
+    room: usize,
     out: &mut Vec<JsonLine>,
 ) {
     let (open, close, count, word) = match value {
         Value::Object(fields) => ("{", "}", fields.len(), if fields.len() == 1 { "field" } else { "fields" }),
         Value::Array(items) => ("[", "]", items.len(), if items.len() == 1 { "item" } else { "items" }),
+        Value::String(text) => {
+            // A level takes about three characters of the line, the name its own and a colon.
+            let taken = depth * 3 + key.as_ref().map_or(0, |key| key.chars().count() + 1);
+            let raw: SharedString = text.clone().into();
+            let time = lql.clone().filter(|_| is_time(text));
+            let filter = lql.and_then(|path| comparison(&path, value));
+            let mut first = Some((filter, time));
+            let pieces = wrapped(text, room.saturating_sub(taken).max(24));
+            let spans = pieces.len() > 1;
+            for piece in pieces {
+                let kind = if first.is_some() { Kind::Str } else { Kind::More };
+                let (filter, time) = first.take().unwrap_or_default();
+                out.push(JsonLine { depth, key: key.clone(), kind, text: piece.into(), raw: raw.clone(), path: path.to_string(), filter, time, spans });
+            }
+            return;
+        }
         leaf => {
             let (kind, text, raw) = match leaf {
-                Value::String(s) => (Kind::Str, format!("\"{}\"", one_line(s)), s.clone()),
                 Value::Number(n) => (Kind::Num, n.to_string(), n.to_string()),
                 other => (Kind::Word, other.to_string(), other.to_string()),
             };
             let time = lql.clone().filter(|_| leaf.as_str().is_some_and(is_time));
             let filter = lql.and_then(|path| comparison(&path, leaf));
-            out.push(JsonLine { depth, key, kind, text: text.into(), raw: raw.into(), path: path.to_string(), filter, time });
+            out.push(JsonLine { depth, key, kind, text: text.into(), raw: raw.into(), path: path.to_string(), filter, time, spans: false });
             return;
         }
     };
@@ -343,21 +403,21 @@ fn walk(
     if count == 0 || folded.contains(path) {
         let text = if count == 0 { format!("{open}{close}") } else { format!("{open}…{close}  {count} {word}") };
         let kind = if count == 0 { Kind::Word } else { Kind::Folded };
-        out.push(JsonLine { depth, key, kind, text: text.into(), raw, path: path.to_string(), filter: None, time: None });
+        out.push(JsonLine { depth, key, kind, text: text.into(), raw, path: path.to_string(), filter: None, time: None, spans: false });
         return;
     }
-    out.push(JsonLine { depth, key, kind: Kind::Open, text: open.into(), raw, path: path.to_string(), filter: None, time: None });
+    out.push(JsonLine { depth, key, kind: Kind::Open, text: open.into(), raw, path: path.to_string(), filter: None, time: None, spans: false });
     match value {
         Value::Object(fields) => {
             for (name, child) in fields {
                 let lql = lql.as_ref().map(|parent| format!("{parent}.{}", segment(name)));
-                walk(child, Some(name.as_str().into()), depth + 1, &format!("{path}/{name}"), lql, folded, out);
+                walk(child, Some(name.as_str().into()), depth + 1, &format!("{path}/{name}"), lql, folded, room, out);
             }
         }
         Value::Array(items) => {
             for (index, child) in items.iter().enumerate() {
                 // LQL has no index: a comparison on a repeated field matches any of its values.
-                walk(child, Some(index.to_string().into()), depth + 1, &format!("{path}/{index}"), lql.clone(), folded, out);
+                walk(child, Some(index.to_string().into()), depth + 1, &format!("{path}/{index}"), lql.clone(), folded, room, out);
             }
         }
         _ => {}
@@ -369,7 +429,7 @@ fn walk(
         text: close.into(),
         raw: SharedString::default(),
         path: path.to_string(),
-        filter: None, time: None,
+        filter: None, time: None, spans: false,
     });
 }
 
@@ -377,6 +437,20 @@ fn walk(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_long_string_goes_on_in_further_lines() {
+        assert_eq!(wrapped("short", 40), ["\"short\""]);
+        assert_eq!(wrapped("Traceback:\n  File \"a.py\"\n", 40), ["\"Traceback:", "  File \"a.py\"", "\""]);
+        assert_eq!(wrapped("one two three four", 10), ["\"one two ", "three ", "four\""]);
+        assert_eq!(wrapped("abcdefghijklmnop", 6), ["\"abcde", "fghijk", "lmnop\""]);
+        let mut entry = Entry::new(json!({"jsonPayload": {"trace": "a\nb"}}));
+        entry.toggle();
+        let kinds: Vec<Kind> = entry.lines.iter().map(|line| line.kind).collect();
+        assert_eq!(kinds, [Kind::Open, Kind::Str, Kind::More, Kind::Close]);
+        assert_eq!(entry.lines[2].raw.as_ref(), "a\nb");
+        assert!(entry.lines[2].filter.is_none());
+    }
 
     #[test]
     fn fields_added_to_the_summary() {

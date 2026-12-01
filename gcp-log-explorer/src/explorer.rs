@@ -800,6 +800,20 @@ pub fn tick(ws: &mut Workspace, cx: &mut Context<Workspace>) {
 pub fn render(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) -> AnyElement {
     let Some(id) = ws.tab().map(|tab| tab.id) else { return div().into_any_element() };
     let width = f32::from(window.viewport_size().width) - if ws.sidebar_open { theme::SIDEBAR } else { 0. };
+    // The characters a line of an open entry has room for, beside its indent, name and buttons.
+    let letter = window.text_system().ch_advance(window.text_system().resolve_font(&gpui::font(theme::MONO)), px(theme::SMALL)).map_or(7.2, f32::from);
+    let room = (((width - 210.) / letter.max(1.)) as usize).max(40);
+    // `GLE_ROOM` narrows it, to see strings broken without a long one at hand.
+    let room = std::env::var("GLE_ROOM").ok().and_then(|r| r.parse().ok()).unwrap_or(room);
+    if let Some(tab) = ws.tab_mut() {
+        let mut changed = false;
+        for entry in &mut tab.entries {
+            changed |= entry.fit(room);
+        }
+        if changed {
+            tab.reindex();
+        }
+    }
     let toolbar = ws.toolbar(id, width, window, cx);
     let editor = ws.editor(id, width, window, cx);
     let overview = ws.overview(id, cx);
@@ -1409,6 +1423,18 @@ impl Workspace {
             }
         }
         let fields = &self.settings.summary_fields;
+        // A line that is no longer where it was (folded, pushed by new entries) tells nothing
+        // when the pointer leaves it.
+        if let Some((_, entry, path, row)) = self.over.as_ref().filter(|over| over.0 == id) {
+            let still = self.tabs.iter().find(|tab| tab.id == id).is_some_and(|tab| match tab.rows.get(*row) {
+                Some(Row::Json(index, line)) => tab.entries[*index].id == *entry && tab.entries[*index].lines.get(*line).is_some_and(|line| line.path == *path),
+                _ => false,
+            });
+            if !still {
+                self.over = None;
+            }
+        }
+        let over = self.over.clone();
         let Some(tab) = self.tabs.iter().find(|tab| tab.id == id) else { return Vec::new() };
         let mut out = Vec::with_capacity(range.len());
         for index in range {
@@ -1418,7 +1444,11 @@ impl Workspace {
                 Row::Entry(entry) => entry_row(&t, width, index, at(entry), &tab.entries[entry], fields, local, cx),
                 Row::Tools(entry) => tools_row(&t, width, index, at(entry), &tab.entries[entry], cx),
                 Row::Json(entry, line) => match tab.entries[entry].lines.get(line) {
-                    Some(json) => json_row(&t, width, index, at(entry), json, fields.contains(&json.path), cx),
+                    Some(json) => {
+                        let at = at(entry);
+                        let lit = json.spans && over.as_ref().is_some_and(|(tab, id, path, _)| *tab == at.tab && *id == at.id && *path == json.path);
+                        json_row(&t, width, index, at, json, fields.contains(&json.path), lit, cx)
+                    }
                     None => div().h(px(ROW)).into_any_element(),
                 },
                 Row::More => {
@@ -1580,11 +1610,12 @@ fn tools_row(t: &Theme, width: f32, index: usize, at: At, entry: &Entry, cx: &mu
         .into_any_element()
 }
 
-fn json_row(t: &Theme, width: f32, index: usize, at: At, line: &JsonLine, added: bool, cx: &mut Context<Workspace>) -> AnyElement {
+/// One line of an open entry. `lit`: the pointer is over another line of the same string.
+fn json_row(t: &Theme, width: f32, index: usize, at: At, line: &JsonLine, added: bool, lit: bool, cx: &mut Context<Workspace>) -> AnyElement {
     let t = *t;
     let group = SharedString::from(format!("json-{index}"));
     let color = match line.kind {
-        Kind::Str => t.success,
+        Kind::Str | Kind::More => t.success,
         Kind::Num => t.warning,
         Kind::Word => t.accent,
         Kind::Open | Kind::Close | Kind::Folded => t.muted,
@@ -1614,7 +1645,14 @@ fn json_row(t: &Theme, width: f32, index: usize, at: At, line: &JsonLine, added:
         }
         _ => div().flex_none().size(px(16.)).into_any_element(),
     };
-    let mut actions = div().flex().flex_none().items_center().gap(px(2.)).invisible().group_hover(group.clone(), |s| s.visible());
+    // A string in several lines is one value: its buttons, on its first line, show while the
+    // pointer is over any of them.
+    let mut actions = div().flex().flex_none().items_center().gap(px(2.)).when(!lit, |d| d.invisible()).group_hover(group.clone(), |s| s.visible());
+    let whole = line.spans.then(|| (at.tab, at.id.clone(), line.path.clone(), index));
+    // Every line of such a string keeps the same room for them, so the lines end together.
+    if line.spans {
+        actions = actions.w(px(104.)).justify_end();
+    }
     if let Some(path) = &line.time {
         let (path, value) = (path.clone(), line.raw.clone());
         actions = actions.child(ui::icon_button("range", "clock", "Show entries around this time…", Tone::Neutral, &t).on_click(cx.listener(
@@ -1665,7 +1703,7 @@ fn json_row(t: &Theme, width: f32, index: usize, at: At, line: &JsonLine, added:
         }
         .on_click(cx.listener(move |this, _, _, cx| this.toggle_summary_field(&path, cx))));
     }
-    if line.kind != Kind::Close {
+    if !matches!(line.kind, Kind::Close | Kind::More) {
         let raw = line.raw.clone();
         actions = actions.child(
             ui::icon_button("copy", "copy", "Copy the value", Tone::Neutral, &t)
@@ -1682,15 +1720,27 @@ fn json_row(t: &Theme, width: f32, index: usize, at: At, line: &JsonLine, added:
         .h(px(ROW))
         .pl(px(30. + line.depth as f32 * 16.))
         .pr(px(12.))
-        .bg(t.surface)
+        .bg(if lit { t.element_selected.opacity(0.7) } else { t.surface })
+        .when_some(whole, |d, whole| {
+            d.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                if *hovered {
+                    this.over = Some(whole.clone());
+                } else if this.over.as_ref() == Some(&whole) {
+                    this.over = None;
+                }
+                cx.notify();
+            }))
+        })
         .font_family(theme::MONO)
         .text_size(px(theme::SMALL))
         // The rows sit on `surface`, where `element_hover` is nearly the same shade.
         .hover(move |s| s.bg(t.element_selected.opacity(0.7)))
         .child(fold)
-        .when_some(line.key.clone(), |d, key| d.child(div().flex_none().text_color(t.text).child(format!("{key}:"))))
+        // A string's further lines start under its first: the name takes its room unseen.
+        .when_some(line.key.clone(), |d, key| d.child(div().flex_none().text_color(t.text).when(line.kind == Kind::More, |d| d.invisible()).child(format!("{key}:"))))
         .child(
-            div().flex_1().min_w_0().truncate().pl(px(4.)).text_color(color).child(selectable(
+            // The lines of one string stand in one box, as one value.
+            div().flex().items_center().h_full().flex_1().min_w_0().truncate().pl(px(4.)).text_color(color).when(line.spans, |d| d.bg(t.element_selected.opacity(0.35))).child(selectable(
                 format!("json-{}-{index}", at.tab),
                 line.text.clone(),
                 t.selection,

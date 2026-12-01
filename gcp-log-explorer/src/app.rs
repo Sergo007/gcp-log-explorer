@@ -68,6 +68,9 @@ pub struct Workspace {
     pub sidebar_open: bool,
     /// The sidebar's sections that are closed: fields, history, summary line.
     pub collapsed: [bool; 3],
+    /// The string of an open entry the pointer is over, when it is shown in several lines: the
+    /// tab, the entry's id, the field's path and the row. All its lines are lit together.
+    pub over: Option<(u64, String, String, usize)>,
     pub focus: FocusHandle,
     pub fields: HashMap<SharedString, Field>,
     pub dropdown: Option<Dropdown>,
@@ -112,6 +115,7 @@ impl Workspace {
             active: 0,
             sidebar_open: true,
             collapsed: [false, false, false],
+            over: None,
             focus,
             fields: HashMap::new(),
             dropdown: None,
