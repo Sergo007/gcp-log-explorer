@@ -5,7 +5,7 @@ use crate::line_edit::{self, Key, LineEdit};
 use crate::theme;
 use crate::ui;
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, KeyDownEvent, SharedString, Stateful, Window, anchored, deferred, div, prelude::*, px,
+    AnyElement, ClickEvent, Context, Div, KeyDownEvent, Pixels, Point, SharedString, Stateful, Window, anchored, deferred, div, prelude::*, px,
 };
 use std::rc::Rc;
 
@@ -194,6 +194,8 @@ pub struct Dropdown {
     pub loading: bool,
     /// Enter takes what is typed when no option matches it (a project id, a duration).
     pub free: bool,
+    /// Where a list that belongs to no select opens: at the click that asked for it.
+    pub at: Option<Point<Pixels>>,
     pub on_pick: Pick,
 }
 
@@ -223,9 +225,33 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.set_text("dropdown-filter", "", cx);
-        self.dropdown = Some(Dropdown { owner, options, index: 0, width, loading: false, free, on_pick });
+        self.dropdown = Some(Dropdown { owner, options, index: 0, width, loading: false, free, at: None, on_pick });
         self.focus_field("dropdown-filter", window, cx);
         cx.notify();
+    }
+
+    /// Opens a list of options at a point of the window, for a button that is not a select.
+    pub fn open_menu(
+        &mut self,
+        owner: &str,
+        options: Vec<Opt>,
+        width: f32,
+        at: Point<Pixels>,
+        on_pick: Pick,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_dropdown(owner.to_string().into(), Rc::new(options), width, true, on_pick, window, cx);
+        if let Some(dropdown) = self.dropdown.as_mut() {
+            dropdown.at = Some(at);
+        }
+    }
+
+    /// The list opened by `open_menu`, drawn over the window.
+    pub fn floating_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let at = self.dropdown.as_ref()?.at?;
+        let menu = self.dropdown_menu(window, cx);
+        Some(deferred(anchored().position(at).snap_to_window_with_margin(px(8.)).child(menu)).with_priority(2).into_any_element())
     }
 
     /// A select: shows `current` and opens the list of `options` under itself.

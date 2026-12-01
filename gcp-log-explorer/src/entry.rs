@@ -4,7 +4,7 @@
 use crate::ui::Tone;
 use chrono::{DateTime, Utc};
 use gcp_logging_client::Severity;
-use gcp_logging_client::lql::{comparison, segment};
+use gcp_logging_client::lql::{comparison, is_time, segment};
 use gpui::SharedString;
 use serde_json::Value;
 use std::collections::HashSet;
@@ -71,6 +71,8 @@ pub struct JsonLine {
     pub path: String,
     /// The LQL comparison that selects entries with this value (`jsonPayload._.app="pcc"`).
     pub filter: Option<String>,
+    /// The field's LQL path when its value is a date or a time: a range can be asked around it.
+    pub time: Option<String>,
 }
 
 pub struct Entry {
@@ -318,8 +320,9 @@ fn walk(
                 Value::Number(n) => (Kind::Num, n.to_string(), n.to_string()),
                 other => (Kind::Word, other.to_string(), other.to_string()),
             };
+            let time = lql.clone().filter(|_| leaf.as_str().is_some_and(is_time));
             let filter = lql.and_then(|path| comparison(&path, leaf));
-            out.push(JsonLine { depth, key, kind, text: text.into(), raw: raw.into(), path: path.to_string(), filter });
+            out.push(JsonLine { depth, key, kind, text: text.into(), raw: raw.into(), path: path.to_string(), filter, time });
             return;
         }
     };
@@ -327,10 +330,10 @@ fn walk(
     if count == 0 || folded.contains(path) {
         let text = if count == 0 { format!("{open}{close}") } else { format!("{open}…{close}  {count} {word}") };
         let kind = if count == 0 { Kind::Word } else { Kind::Folded };
-        out.push(JsonLine { depth, key, kind, text: text.into(), raw, path: path.to_string(), filter: None });
+        out.push(JsonLine { depth, key, kind, text: text.into(), raw, path: path.to_string(), filter: None, time: None });
         return;
     }
-    out.push(JsonLine { depth, key, kind: Kind::Open, text: open.into(), raw, path: path.to_string(), filter: None });
+    out.push(JsonLine { depth, key, kind: Kind::Open, text: open.into(), raw, path: path.to_string(), filter: None, time: None });
     match value {
         Value::Object(fields) => {
             for (name, child) in fields {
@@ -353,7 +356,7 @@ fn walk(
         text: close.into(),
         raw: SharedString::default(),
         path: path.to_string(),
-        filter: None,
+        filter: None, time: None,
     });
 }
 

@@ -1,12 +1,16 @@
-//! The query editor: several lines, each a [`LineEdit`] (the one-line field every input shares).
-//! Enter splits a line, Backspace at a line's start joins it to the one above, the arrows move
-//! between lines, a paste keeps its lines, and Cmd/Ctrl-/ comments a line out with LQL's `--`.
+//! The query editor: a text area of several lines, each a [`LineEdit`] (the one-line field every
+//! input shares). Enter splits a line, Backspace at a line's start joins it to the one above, the
+//! arrows move between lines, a paste keeps its lines, and Cmd/Ctrl-/ comments lines out with
+//! LQL's `--`.
 //!
-//! A selection stays inside one line, except Cmd/Ctrl-A, which selects the whole query (to copy,
-//! cut or replace it). Undo is the editor's: it steps back through the whole text.
+//! A selection may run over several lines: by a drag, by Shift with the arrows, by Cmd/Ctrl-A.
+//! Inside one line it is the line's own; over several the editor holds its other end (`anchor`)
+//! and gives each line the part it shows. Undo is the editor's: it steps back through the whole
+//! text.
 
 use crate::line_edit::{Key, LineEdit};
 use gpui::{App, ClipboardItem, FocusHandle, KeyDownEvent};
+use std::ops::{Deref, DerefMut};
 use std::time::{Duration, Instant};
 
 /// The longest line.
@@ -17,19 +21,62 @@ const LINES: usize = 200;
 const RUN: Duration = Duration::from_millis(700);
 const HISTORY: usize = 200;
 
+/// A place in the text: the line, and the character in it.
+pub type Pos = (usize, usize);
+
 struct Snap {
     text: String,
     row: usize,
     caret: usize,
 }
 
+/// The editor with its place in the window's focus.
 pub struct QueryEdit {
+    text: Text,
+    pub focus: FocusHandle,
+}
+
+impl QueryEdit {
+    pub fn new(text: &str, focus: FocusHandle) -> Self {
+        QueryEdit { text: Text::new(text), focus }
+    }
+
+    /// Applies a key press.
+    pub fn key(&mut self, event: &KeyDownEvent, cx: &mut App) -> Did {
+        let k = &event.keystroke;
+        let command = k.modifiers.control || k.modifiers.platform;
+        let mut copied = None;
+        let clipboard = cx.read_from_clipboard().and_then(|c| c.text());
+        let did = self.text.press(&k.key, k.key_char.as_deref(), command, k.modifiers.shift, clipboard, &mut copied);
+        if let Some(text) = copied.filter(|text: &String| !text.is_empty()) {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+        did
+    }
+}
+
+impl Deref for QueryEdit {
+    type Target = Text;
+    fn deref(&self) -> &Text {
+        &self.text
+    }
+}
+
+impl DerefMut for QueryEdit {
+    fn deref_mut(&mut self) -> &mut Text {
+        &mut self.text
+    }
+}
+
+/// The editor's text and what the keyboard and the mouse do to it.
+pub struct Text {
     pub lines: Vec<LineEdit>,
     /// The line the caret is in.
     pub row: usize,
-    pub focus: FocusHandle,
-    /// Cmd/Ctrl-A selected every line.
-    all: bool,
+    /// The other end of a selection that runs over several lines.
+    anchor: Option<Pos>,
+    /// Where a drag began, while it is on.
+    drag: Option<Pos>,
     visible: usize,
     undo: Vec<Snap>,
     redo: Vec<Snap>,
@@ -46,13 +93,13 @@ pub enum Did {
     Edited,
 }
 
-impl QueryEdit {
-    pub fn new(text: &str, focus: FocusHandle) -> Self {
-        let mut edit = QueryEdit {
+impl Text {
+    pub fn new(text: &str) -> Self {
+        let mut edit = Text {
             lines: Vec::new(),
             row: 0,
-            focus,
-            all: false,
+            anchor: None,
+            drag: None,
             visible: 100,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -73,7 +120,8 @@ impl QueryEdit {
             self.lines.pop();
         }
         self.row = self.lines.len() - 1;
-        self.all = false;
+        self.anchor = None;
+        self.drag = None;
     }
 
     /// Replaces the query from outside; the change can be undone.
@@ -108,7 +156,7 @@ impl QueryEdit {
     /// Puts the caret in line `row`, where a click put it.
     pub fn focus_row(&mut self, row: usize) {
         self.row = row.min(self.lines.len() - 1);
-        self.all = false;
+        self.anchor = None;
         for (index, line) in self.lines.iter_mut().enumerate() {
             if index != self.row {
                 line.deselect();
@@ -116,22 +164,174 @@ impl QueryEdit {
         }
     }
 
-    /// Comments the caret's line out, or back in.
+    // The selection
+
+    fn caret(&self) -> Pos {
+        (self.row, self.lines[self.row].caret())
+    }
+
+    /// The end of the selection the caret is not at; the caret when nothing is selected.
+    fn anchor(&self) -> Pos {
+        self.anchor.unwrap_or((self.row, self.lines[self.row].anchor()))
+    }
+
+    /// The selection over several lines, from its first place to its last.
+    fn span(&self) -> Option<(Pos, Pos)> {
+        let (anchor, caret) = (self.anchor?, self.caret());
+        Some((anchor.min(caret), anchor.max(caret)))
+    }
+
+    fn end(&self) -> Pos {
+        let last = self.lines.len() - 1;
+        (last, self.lines[last].count())
+    }
+
+    /// Selects from `anchor` to `caret`, where the caret then is. Each line shows its part.
+    pub fn select(&mut self, anchor: Pos, caret: Pos) {
+        let last = self.lines.len() - 1;
+        let clamp = |(row, at): Pos, lines: &[LineEdit]| {
+            let row = row.min(last);
+            (row, at.min(lines[row].count()))
+        };
+        let (anchor, caret) = (clamp(anchor, &self.lines), clamp(caret, &self.lines));
+        self.row = caret.0;
+        self.anchor = (anchor.0 != caret.0).then_some(anchor);
+        let (from, to) = (anchor.min(caret), anchor.max(caret));
+        for (row, line) in self.lines.iter_mut().enumerate() {
+            let count = line.count();
+            // The part of this line inside the selection.
+            let (lo, hi) = match row {
+                _ if row < from.0 || row > to.0 => {
+                    line.deselect();
+                    continue;
+                }
+                _ if from.0 == to.0 => (from.1, to.1),
+                _ if row == from.0 => (from.1, count),
+                _ if row == to.0 => (0, to.1),
+                _ => (0, count),
+            };
+            // The caret's line has its caret at the caret; the others only show their part.
+            if row == caret.0 && caret == from { line.select(hi, lo) } else { line.select(lo, hi) }
+        }
+    }
+
+    /// The text selected over several lines.
+    fn selected(&self) -> Option<String> {
+        let (from, to) = self.span()?;
+        let mut out: Vec<String> = Vec::new();
+        for row in from.0..=to.0 {
+            let text = self.lines[row].text();
+            let lo = if row == from.0 { from.1 } else { 0 };
+            let hi = if row == to.0 { to.1 } else { usize::MAX };
+            out.push(text.chars().take(hi).skip(lo).collect());
+        }
+        Some(out.join("\n"))
+    }
+
+    /// Takes out what is selected over several lines; the caret stays where it was.
+    fn delete_selected(&mut self) -> bool {
+        let Some((from, to)) = self.span() else { return false };
+        let head: String = self.lines[from.0].text().chars().take(from.1).collect();
+        let tail: String = self.lines[to.0].text().chars().skip(to.1).collect();
+        self.lines.drain(from.0 + 1..=to.0);
+        self.lines[from.0].set(format!("{head}{tail}"));
+        self.lines[from.0].place(from.1);
+        self.focus_row(from.0);
+        true
+    }
+
+    /// Shift with a key that moves the caret: the selection follows it, over lines too.
+    fn extend(&mut self, key: &str, command: bool) {
+        let anchor = self.anchor();
+        let (row, at) = self.caret();
+        let last = self.lines.len() - 1;
+        let count = |row: usize| self.lines[row].count();
+        let to = match key {
+            "left" if at == 0 && row > 0 => (row - 1, count(row - 1)),
+            "right" if at == count(row) && row < last => (row + 1, 0),
+            "up" if row > 0 => (row - 1, at.min(count(row - 1))),
+            "up" => (0, 0),
+            "down" if row < last => (row + 1, at.min(count(row + 1))),
+            "down" => (row, count(row)),
+            // Within the line the caret moves as the line moves it: by a character, a word, to an end.
+            _ => {
+                let line = &mut self.lines[row];
+                line.place(at);
+                line.key(key, None, command, false);
+                (row, line.caret())
+            }
+        };
+        self.select(anchor, to);
+    }
+
+    // The mouse
+
+    /// A press on line `row` at character `at`: puts the caret there (Shift selects up to
+    /// there), a double press selects the word and a triple one the line.
+    pub fn press_at(&mut self, row: usize, at: usize, clicks: usize, shift: bool) {
+        let row = row.min(self.lines.len() - 1);
+        match clicks {
+            1 => {
+                let from = if shift { self.anchor() } else { (row, at) };
+                self.select(from, (row, at));
+                self.drag = Some(from);
+            }
+            2 => {
+                self.focus_row(row);
+                self.lines[row].select_word(at);
+                self.drag = None;
+            }
+            _ => {
+                self.select((row, 0), (row, usize::MAX));
+                self.drag = None;
+            }
+        }
+    }
+
+    /// The mouse moved over line `row` at character `at`, with its button held or not.
+    pub fn drag_to(&mut self, row: usize, at: usize, held: bool) -> bool {
+        match self.drag.filter(|_| held) {
+            Some(from) => {
+                self.select(from, (row, at));
+                true
+            }
+            None => {
+                self.drag = None;
+                false
+            }
+        }
+    }
+
+    /// Comments the caret's line out, or back in; with several lines selected, each of them
+    /// (all out, unless all are out already).
     pub fn toggle_comment(&mut self) {
         self.record(false);
-        let line = &mut self.lines[self.row];
-        let text = line.text().to_string();
-        let caret = line.caret();
-        let indent = text.len() - text.trim_start().len();
-        let (new, shift) = match text[indent..].strip_prefix("--") {
-            Some(rest) => {
-                let rest = rest.strip_prefix(' ').unwrap_or(rest);
-                (format!("{}{rest}", &text[..indent]), -((text.len() - indent - rest.len()) as isize))
+        let rows = self.span().map_or(self.row..=self.row, |(from, to)| from.0..=to.0);
+        let out = |line: &LineEdit| line.text().trim_start().starts_with("--");
+        let uncomment = self.lines[rows.clone()].iter().all(out);
+        let caret = self.lines[self.row].caret();
+        let mut moved = 0isize;
+        for row in rows {
+            let line = &mut self.lines[row];
+            let text = line.text().to_string();
+            let indent = text.len() - text.trim_start().len();
+            let (new, shift) = match text[indent..].strip_prefix("--") {
+                Some(rest) if uncomment => {
+                    let rest = rest.strip_prefix(' ').unwrap_or(rest);
+                    (format!("{}{rest}", &text[..indent]), -((text.len() - indent - rest.len()) as isize))
+                }
+                // Already out, or nothing to comment.
+                Some(_) => continue,
+                None if text.trim().is_empty() => continue,
+                None => (format!("{}-- {}", &text[..indent], &text[indent..]), 3),
+            };
+            line.set(new);
+            if row == self.row {
+                moved = shift;
             }
-            None => (format!("{}-- {}", &text[..indent], &text[indent..]), 3),
-        };
-        line.set(new);
-        line.place(caret.saturating_add_signed(shift));
+        }
+        self.focus_row(self.row);
+        self.lines[self.row].place(caret.saturating_add_signed(moved));
     }
 
     // Undo
@@ -226,44 +426,58 @@ impl QueryEdit {
         }
     }
 
-    fn clear(&mut self) {
-        self.lines = vec![self.line("")];
-        self.row = 0;
-        self.all = false;
-    }
+    /// Applies a key press. `clipboard` is what a paste would insert; what a copy or a cut takes
+    /// goes to `copied`.
+    pub fn press(&mut self, key: &str, key_char: Option<&str>, command: bool, shift: bool, clipboard: Option<String>, copied: &mut Option<String>) -> Did {
+        let typed = key_char.is_some_and(|c| !c.is_empty() && !c.chars().any(char::is_control));
+        let moves = matches!(key, "left" | "right" | "up" | "down" | "home" | "end");
+        if shift && moves {
+            self.extend(key, command);
+            return Did::Moved;
+        }
+        if key == "a" && command {
+            self.select((0, 0), self.end());
+            return Did::Moved;
+        }
 
-    /// Applies a key press.
-    pub fn key(&mut self, event: &KeyDownEvent, cx: &mut App) -> Did {
-        let k = &event.keystroke;
-        let command = k.modifiers.control || k.modifiers.platform;
-        let shift = k.modifiers.shift;
-        let key = k.key.as_str();
-        let typed = k.key_char.as_deref().is_some_and(|c| !c.is_empty() && !c.chars().any(char::is_control));
-
-        // With everything selected, a key acts on the whole query.
-        if self.all {
+        // A selection over several lines: a key acts on all of it.
+        let mut replaced = false;
+        if let Some((from, to)) = self.span() {
             match key {
                 "c" if command => {
-                    cx.write_to_clipboard(ClipboardItem::new_string(self.text()));
+                    *copied = self.selected();
                     return Did::Moved;
                 }
                 "x" if command => {
-                    cx.write_to_clipboard(ClipboardItem::new_string(self.text()));
+                    *copied = self.selected();
                     self.record(false);
-                    self.clear();
+                    self.delete_selected();
                     return Did::Edited;
                 }
-                "a" if command => return Did::Moved,
                 "backspace" | "delete" => {
                     self.record(false);
-                    self.clear();
+                    self.delete_selected();
                     return Did::Edited;
                 }
-                _ if (command && key == "v") || (!command && (typed || key == "space" || key == "enter")) => {
-                    self.record(false);
-                    self.clear();
+                // The caret leaves the selection at the end it moves towards.
+                "left" | "right" if !command => {
+                    let at = if key == "left" { from } else { to };
+                    self.select(at, at);
+                    return Did::Moved;
                 }
-                _ => self.focus_row(self.row),
+                _ if moves => {
+                    let at = self.caret();
+                    self.select(at, at);
+                }
+                // Typing, Enter and a paste replace what is selected.
+                _ if (command && key == "v" && clipboard.is_some()) || (!command && (typed || key == "space" || key == "enter")) => {
+                    self.record(false);
+                    self.delete_selected();
+                    replaced = true;
+                }
+                // Undo and the window's shortcuts leave the selection to what they do.
+                _ if command || key == "escape" => {}
+                _ => return Did::Pass,
             }
         }
 
@@ -277,14 +491,11 @@ impl QueryEdit {
             // Run query, toggle comment: the window's shortcuts.
             "enter" if command => return Did::Pass,
             "enter" => {
-                self.record(false);
+                if !replaced {
+                    self.record(false);
+                }
                 self.split();
                 return Did::Edited;
-            }
-            "a" if command => {
-                self.lines.iter_mut().for_each(LineEdit::select_all);
-                self.all = true;
-                return Did::Moved;
             }
             "z" if command && shift => {
                 self.step(false);
@@ -299,8 +510,10 @@ impl QueryEdit {
                 return Did::Edited;
             }
             "v" if command => {
-                if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
-                    self.record(false);
+                if let Some(text) = clipboard {
+                    if !replaced {
+                        self.record(false);
+                    }
                     self.paste(&text);
                 }
                 return Did::Edited;
@@ -317,13 +530,13 @@ impl QueryEdit {
                 }
                 return Did::Moved;
             }
-            "left" if caret == 0 && !selected && !shift && self.row > 0 => {
+            "left" if caret == 0 && !selected && self.row > 0 => {
                 self.focus_row(self.row - 1);
                 let end = self.lines[self.row].count();
                 self.lines[self.row].place(end);
                 return Did::Moved;
             }
-            "right" if caret == count && !selected && !shift && self.row < last => {
+            "right" if caret == count && !selected && self.row < last => {
                 self.focus_row(self.row + 1);
                 self.lines[self.row].place(0);
                 return Did::Moved;
@@ -343,26 +556,127 @@ impl QueryEdit {
 
         // The rest is the line's own. What it would change is remembered first.
         let edits = !command && (typed || matches!(key, "space" | "backspace" | "delete")) || (command && key == "x");
-        if edits {
+        // What replaced a selection undoes with it, in one step.
+        if edits && !replaced {
             self.record(!command && (typed || key == "space") && !selected);
         }
-        match self.lines[self.row].key(key, k.key_char.as_deref(), command, shift) {
+        match self.lines[self.row].key(key, key_char, command, shift) {
             Key::Pass | Key::Enter | Key::Paste => Did::Pass,
             Key::Escape => Did::Escape,
             Key::Moved => Did::Moved,
             Key::Edited => Did::Edited,
             Key::Copy(text) => {
-                if !text.is_empty() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text));
-                }
+                *copied = Some(text);
                 Did::Moved
             }
             Key::Cut(text) => {
-                if !text.is_empty() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text));
-                }
+                *copied = Some(text);
                 Did::Edited
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn press(edit: &mut Text, key: &str, command: bool, shift: bool) -> Option<String> {
+        let mut copied = None;
+        let typed = (key.chars().count() == 1 && !command).then_some(key);
+        edit.press(key, typed, command, shift, Some("P\nQ".into()), &mut copied);
+        copied
+    }
+
+    #[test]
+    fn shift_and_the_arrows_select_over_lines() {
+        let mut edit = Text::new("one\ntwo\nthree");
+        edit.select((0, 1), (0, 1));
+        press(&mut edit, "down", false, true);
+        press(&mut edit, "down", false, true);
+        press(&mut edit, "right", false, true);
+        assert_eq!(press(&mut edit, "c", true, false).as_deref(), Some("ne\ntwo\nth"));
+        // Back up into the first line: the selection shrinks, then turns round.
+        press(&mut edit, "up", false, true);
+        press(&mut edit, "up", false, true);
+        assert_eq!(edit.span(), None);
+        press(&mut edit, "home", false, true);
+        assert_eq!(press(&mut edit, "c", true, false).as_deref(), Some("o"));
+        // Shift-Right at a line's end goes on into the next line.
+        edit.select((0, 3), (0, 3));
+        press(&mut edit, "right", false, true);
+        press(&mut edit, "right", false, true);
+        assert_eq!(press(&mut edit, "c", true, false).as_deref(), Some("\nt"));
+    }
+
+    #[test]
+    fn a_selection_over_lines_is_replaced_cut_and_left() {
+        let mut edit = Text::new("one\ntwo\nthree");
+        edit.select((0, 2), (2, 2));
+        press(&mut edit, "x", false, false);
+        assert_eq!(edit.text(), "onxree");
+        assert_eq!(edit.caret(), (0, 3));
+        press(&mut edit, "z", true, false);
+        assert_eq!(edit.text(), "one\ntwo\nthree");
+
+        edit.select((2, 2), (0, 2));
+        assert_eq!(press(&mut edit, "x", true, false).as_deref(), Some("e\ntwo\nth"));
+        assert_eq!(edit.text(), "onree");
+
+        let mut edit = Text::new("one\ntwo\nthree");
+        edit.select((0, 1), (1, 1));
+        press(&mut edit, "v", true, false);
+        assert_eq!(edit.text(), "oP\nQwo\nthree");
+
+        let mut edit = Text::new("one\ntwo\nthree");
+        edit.select((0, 1), (2, 1));
+        press(&mut edit, "backspace", false, false);
+        assert_eq!(edit.text(), "ohree");
+
+        let mut edit = Text::new("one\ntwo\nthree");
+        edit.select((0, 1), (2, 1));
+        press(&mut edit, "right", false, false);
+        assert_eq!((edit.span(), edit.caret()), (None, (2, 1)));
+        edit.select((0, 1), (2, 1));
+        press(&mut edit, "left", false, false);
+        assert_eq!((edit.span(), edit.caret()), (None, (0, 1)));
+    }
+
+    #[test]
+    fn everything_is_selected_and_a_drag_selects() {
+        let mut edit = Text::new("one\ntwo");
+        press(&mut edit, "a", true, false);
+        assert_eq!(press(&mut edit, "c", true, false).as_deref(), Some("one\ntwo"));
+        press(&mut edit, "enter", false, false);
+        assert_eq!(edit.text(), "\n");
+
+        let mut edit = Text::new("one\ntwo\nthree");
+        edit.press_at(2, 3, 1, false);
+        assert!(edit.drag_to(0, 1, true));
+        assert_eq!(edit.selected().as_deref(), Some("ne\ntwo\nthr"));
+        assert_eq!(edit.caret(), (0, 1));
+        assert!(edit.drag_to(2, 4, true));
+        assert_eq!(edit.span(), None);
+        assert!(!edit.drag_to(1, 0, false));
+        // Shift with a press selects from where the caret was.
+        edit.press_at(0, 0, 1, false);
+        edit.press_at(1, 2, 1, true);
+        assert_eq!(edit.selected().as_deref(), Some("one\ntw"));
+        // A triple press takes the line.
+        edit.press_at(1, 1, 3, false);
+        assert_eq!(press(&mut edit, "c", true, false).as_deref(), Some("two"));
+    }
+
+    #[test]
+    fn the_selected_lines_are_commented_out_together() {
+        let mut edit = Text::new("a=1\n-- b=2\nc=3");
+        edit.select((0, 1), (1, 2));
+        edit.toggle_comment();
+        assert_eq!(edit.text(), "-- a=1\n-- b=2\nc=3");
+        edit.select((0, 0), (1, 0));
+        edit.toggle_comment();
+        assert_eq!(edit.text(), "a=1\nb=2\nc=3");
+        edit.toggle_comment();
+        assert_eq!(edit.text(), "a=1\n-- b=2\nc=3");
     }
 }

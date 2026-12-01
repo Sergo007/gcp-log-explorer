@@ -76,8 +76,6 @@ pub struct Workspace {
     next_id: u64,
     /// The jobs running now, for the status bar.
     pub pending: Vec<(u64, SharedString)>,
-    /// What a mouse handler edits when its line is gone.
-    pub scratch: LineEdit,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -121,7 +119,6 @@ impl Workspace {
             toasts: Vec::new(),
             next_id: 0,
             pending: Vec::new(),
-            scratch: LineEdit::default(),
             settings,
             _subscriptions: vec![appearance, activation],
         };
@@ -869,6 +866,7 @@ impl Render for Workspace {
         let sidebar = self.sidebar_open.then(|| explorer::sidebar(self, cx));
         let status_bar = self.status_bar(cx);
         let palette = self.palette_overlay(window, cx);
+        let menu = self.floating_menu(window, cx);
         let toasts = self.toasts(cx);
         div()
             .id("root")
@@ -956,6 +954,7 @@ impl Render for Workspace {
             .child(div().flex().flex_1().min_h_0().children(sidebar).child(body))
             .child(status_bar)
             .children(palette)
+            .children(menu)
             .children(toasts)
     }
 }

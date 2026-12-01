@@ -130,6 +130,18 @@ impl LineEdit {
         self.caret != self.anchor
     }
 
+    /// The end of the selection the caret is not at.
+    pub(crate) fn anchor(&self) -> usize {
+        self.anchor
+    }
+
+    /// Selects from `anchor` to `caret`, where the caret then is.
+    pub(crate) fn select(&mut self, anchor: usize, caret: usize) {
+        self.move_to(caret, false);
+        self.anchor = anchor.min(self.len());
+        self.reveal();
+    }
+
     pub(crate) fn deselect(&mut self) {
         self.anchor = self.caret;
     }
@@ -140,7 +152,7 @@ impl LineEdit {
     }
 
     /// The character under `pos`, from where the text was drawn last frame.
-    fn index_at(&self, window: &Window, pos: Point<Pixels>) -> Option<usize> {
+    pub(crate) fn index_at(&self, window: &Window, pos: Point<Pixels>) -> Option<usize> {
         let area = self.area.borrow();
         let a = area.as_ref()?;
         let shown: String = self
@@ -171,7 +183,7 @@ impl LineEdit {
         Some(self.scroll + shown[..at].chars().count())
     }
 
-    fn select_word(&mut self, at: usize) {
+    pub(crate) fn select_word(&mut self, at: usize) {
         self.anchor = self.word(at, false);
         self.caret = self.word(at, true).max(self.anchor);
         self.run = Run::None;

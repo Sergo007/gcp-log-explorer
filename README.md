@@ -31,7 +31,8 @@ theme, the open tabs (project, query, range) and the last 40 queries.
 - **Time range**: the last 1 minute … 30 days, or type one (`90m`, `36h`, `10d`). "Show ±5 min around" on an entry
   looks around its time.
 - **Severity**, **Log name** (the project's logs, added as `log_id("…")`), **Search all fields**.
-- **Query editor**: several lines of the Logging query language; `--` comments, a line is commented out with ⌘/.
+- **Query editor**: several lines of the Logging query language; `--` comments, the caret's line or the selected lines
+  are commented out with ⌘/. A selection runs over lines: by a drag, by Shift with the arrows, by ⌘A.
 - **Entries**: newest first, 300 a page, older pages load as the list is scrolled. HTTP requests and audit logs get
   their summary chips. A click opens the entry as a JSON tree: fold fields, copy a value or the entry, and
   **Show / Hide matching entries** on any value adds `path="value"` (or `NOT …`) to the query.
@@ -40,6 +41,9 @@ theme, the open tabs (project, query, range) and the last 40 queries.
   the query history.
 - **Summary line fields**: the list button on a field of an open entry adds its value to every entry's summary line;
   the same button, or the field's chip in the list header, removes it.
+- **Time fields**: a field holding a time gets a clock button that offers ranges around it (±1 s … ±1 h, or only
+  before or after; a typed `30s`, `-10m`, `+2h` works too) and writes the chosen one into the query in place of the
+  field's earlier range. A field holding a date gets that day.
 - **Timeline**: a histogram of the loaded entries, hidden and shown with ⇧⌘H or the link under the query; **Open in the Cloud console** opens the same query there.
 
 ## Keys (Ctrl in place of ⌘ off macOS)
@@ -47,7 +51,7 @@ theme, the open tabs (project, query, range) and the last 40 queries.
 | Key | What |
 | --- | --- |
 | ⌘↵, ⌘R | Run the query |
-| ⌘/ | Comment the line out, or back in |
+| ⌘/ | Comment the line or the selected lines out, or back in |
 | ⌘L | Edit the query |
 | ⌘⇧S | Start or stop the stream |
 | ⌘K, ⌘P | Open a project, run a command |
@@ -59,7 +63,6 @@ theme, the open tabs (project, query, range) and the last 40 queries.
 
 - The total number of matching entries and the histogram of the whole range are not shown: the public API does not
   give them. The histogram and the field counts are of the entries loaded so far.
-- In the query editor a selection stays inside one line (⌘A selects the whole query).
 - Severity is "this and higher", not a set.
 
 ## Layout

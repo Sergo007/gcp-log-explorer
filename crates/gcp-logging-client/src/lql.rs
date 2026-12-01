@@ -2,7 +2,7 @@
 //! comparisons, and the filter that joins a typed query with a time range.
 
 use crate::Severity;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, FixedOffset, NaiveDate, Timelike, Utc};
 use serde_json::Value;
 
 /// A field name as a path segment: quoted unless it is a plain identifier.
@@ -42,6 +42,42 @@ pub fn comparison(path: &str, value: &Value) -> Option<String> {
         Value::Bool(b) => Some(format!("{path}={b}")),
         _ => None,
     }
+}
+
+fn date(value: &str) -> Option<NaiveDate> {
+    let value = value.trim();
+    if value.len() == 10 { NaiveDate::parse_from_str(value, "%Y-%m-%d").ok() } else { None }
+}
+
+/// Whether the value is a date (`2026-12-01`) or a time (`2026-12-01T13:52:28.882644Z`).
+pub fn is_time(value: &str) -> bool {
+    date(value).is_some() || DateTime::parse_from_rfc3339(value.trim()).is_ok()
+}
+
+/// For a date: the two comparisons, one per line, that select that day.
+pub fn day(path: &str, value: &str) -> Option<String> {
+    let day = date(value)?;
+    Some(format!("{path}>={}\n{path}<{}", quote(&day.to_string()), quote(&day.succ_opt()?.to_string())))
+}
+
+/// For a time: the two comparisons, one per line, that select from `before` seconds before it
+/// to `after` seconds after it. The bounds are written the way the value is (the same digits of
+/// a second, the same zone), because a payload's time is a string and strings compare as text.
+pub fn span(path: &str, value: &str, before: i64, after: i64) -> Option<String> {
+    let value = value.trim();
+    let at = DateTime::parse_from_rfc3339(value).ok()?;
+    let digits = value.split_once('.').map_or(0, |(_, rest)| rest.chars().take_while(char::is_ascii_digit).count().min(9));
+    let zulu = value.ends_with(['Z', 'z']);
+    let written = |at: DateTime<FixedOffset>| {
+        let mut out = at.format("%Y-%m-%dT%H:%M:%S").to_string();
+        if digits > 0 {
+            out.push('.');
+            out.push_str(&format!("{:09}", at.nanosecond() % 1_000_000_000)[..digits]);
+        }
+        if zulu { out.push('Z') } else { out.push_str(&at.format("%:z").to_string()) }
+        quote(&out)
+    };
+    Some(format!("{path}>={}\n{path}<={}", written(at - Duration::seconds(before)), written(at + Duration::seconds(after))))
 }
 
 /// What the query and the toolbar ask for, without the time range: the query as typed (its `--`
@@ -93,6 +129,20 @@ pub fn headline(query: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_time_gives_the_range_around_it() {
+        assert_eq!(
+            span("jsonPayload._.timestamp", "2026-12-01T13:52:28.882644Z", 60, 60).unwrap(),
+            "jsonPayload._.timestamp>=\"2026-12-01T13:51:28.882644Z\"\njsonPayload._.timestamp<=\"2026-12-01T13:53:28.882644Z\""
+        );
+        assert_eq!(span("t", "2026-12-31T23:59:30+02:00", 0, 300).unwrap(), "t>=\"2026-12-31T23:59:30+02:00\"\nt<=\"2027-01-01T00:04:30+02:00\"");
+        assert_eq!(span("t", "2026-12-01T00:00:10Z", 30, 0).unwrap(), "t>=\"2026-11-30T23:59:40Z\"\nt<=\"2026-12-01T00:00:10Z\"");
+        assert_eq!(day("day", "2026-12-31").unwrap(), "day>=\"2026-12-31\"\nday<\"2027-01-01\"");
+        assert!(is_time("2026-12-31") && is_time("2026-12-01T13:52:28Z"));
+        assert!(!is_time("post_pcc_webhook_dispatch") && !is_time("23556201860017491"));
+        assert_eq!(span("name", "2026-12-31", 60, 60), None);
+    }
 
     #[test]
     fn the_filter_joins_the_query_with_what_the_toolbar_adds() {

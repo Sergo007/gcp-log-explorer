@@ -5,7 +5,7 @@
 
 use crate::app::{Workspace, run};
 use crate::entry::{Entry, JsonLine, Kind, SeverityLook, field_name};
-use crate::line_edit::{self, LineEdit};
+use crate::line_edit;
 use crate::query_edit::{Did, QueryEdit};
 use crate::scrollbar::Scrollbar;
 use crate::selectable::selectable;
@@ -16,7 +16,7 @@ use crate::widgets::{Input, Opt};
 use chrono::{DateTime, Local, Utc};
 use gcp_logging_client::{Page, Severity, lql};
 use gpui::{
-    AnyElement, Context, Div, ElementId, FontWeight, KeyDownEvent, MouseButton, ScrollStrategy, SharedString, Stateful,
+    AnyElement, Context, Div, ElementId, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ScrollStrategy, SharedString, Stateful,
     UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
 use std::collections::{HashMap, HashSet};
@@ -88,6 +88,48 @@ fn span(seconds: i64) -> String {
 }
 
 /// A typed range: `90m`, `36h`, `10 d`, `45s`, `2w`; a bare number is minutes.
+/// The query with `range` (two comparisons of the field at `path`) in place of the bounds it
+/// had on that field.
+fn with_range(query: &str, path: &str, range: &str) -> String {
+    let bound = |line: &str| line.trim().strip_prefix(path).is_some_and(|rest| rest.starts_with(['>', '<']));
+    let mut lines: Vec<&str> = query.lines().filter(|line| !bound(line)).collect();
+    while lines.last().is_some_and(|line| line.trim().is_empty()) {
+        lines.pop();
+    }
+    lines.extend(range.lines());
+    lines.join("\n")
+}
+
+/// The ranges offered around a time held by a field. What is typed instead is read the same
+/// way: `30s` or `±30s` is that far both ways, `-10m` only before, `+10m` only after.
+const REACHES: [(&str, &str); 12] = [
+    ("±1s", "±1 second"),
+    ("±10s", "±10 seconds"),
+    ("±1m", "±1 minute"),
+    ("±5m", "±5 minutes"),
+    ("±30m", "±30 minutes"),
+    ("±1h", "±1 hour"),
+    ("-1m", "1 minute before"),
+    ("-5m", "5 minutes before"),
+    ("-1h", "1 hour before"),
+    ("+1m", "1 minute after"),
+    ("+5m", "5 minutes after"),
+    ("+1h", "1 hour after"),
+];
+
+/// How far before and after a time a reach goes, in seconds.
+fn parse_reach(text: &str) -> Option<(i64, i64)> {
+    let text = text.trim();
+    if let Some(before) = text.strip_prefix('-') {
+        return Some((parse_span(before)?, 0));
+    }
+    if let Some(after) = text.strip_prefix('+') {
+        return Some((0, parse_span(after)?));
+    }
+    let span = parse_span(text.trim_start_matches('±'))?;
+    Some((span, span))
+}
+
 fn parse_span(text: &str) -> Option<i64> {
     let text = text.trim().to_lowercase();
     let digits = text.chars().take_while(char::is_ascii_digit).count();
@@ -436,13 +478,6 @@ impl Workspace {
         cx.notify();
     }
 
-    fn query_line(&mut self, tab: u64, line: usize) -> &mut LineEdit {
-        match self.tabs.iter_mut().find(|t| t.id == tab).and_then(|t| t.editor.lines.get_mut(line)) {
-            Some(line) => line,
-            None => &mut self.scratch,
-        }
-    }
-
     fn entry_at(&mut self, at: &At) -> Option<(&mut Tab, usize)> {
         let tab = self.tab_by_id(at.tab)?;
         let index = match tab.entries.get(at.index) {
@@ -483,10 +518,21 @@ impl Workspace {
     /// Adds a condition to the query as a new line and runs it.
     pub fn add_condition(&mut self, condition: &str, cx: &mut Context<Self>) {
         let Some(tab) = self.tab_mut() else { return };
-        if tab.editor.text().lines().any(|line| line.trim() == condition) {
+        // A condition of several lines (a range) adds the lines the query lacks.
+        let query = tab.editor.text();
+        let missing: Vec<&str> = condition.lines().filter(|wanted| !query.lines().any(|line| line.trim() == *wanted)).collect();
+        if missing.is_empty() {
             return;
         }
-        tab.editor.append(condition);
+        missing.into_iter().for_each(|line| tab.editor.append(line));
+        self.run_query(cx);
+    }
+
+    /// Puts a range on the field at `path` into the query, in place of the one it had, and runs it.
+    pub fn set_time_range(&mut self, path: &str, range: &str, cx: &mut Context<Self>) {
+        let Some(tab) = self.tab_mut() else { return };
+        let query = with_range(&tab.editor.text(), path, range);
+        tab.editor.set(&query);
         self.run_query(cx);
     }
 
@@ -900,16 +946,27 @@ impl Workspace {
                         .child((index + 1).to_string()),
                 )
                 .child(div().flex_1().min_w_0().overflow_hidden().child(content));
-            let element = line_edit::mouse(element, cx, move |this: &mut Workspace| this.query_line(id, index)).on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, window, cx| {
-                    if let Some(tab) = this.tab_by_id(id) {
-                        tab.editor.focus_row(index);
-                        window.focus(&tab.editor.focus, cx);
+            // The mouse is the editor's, not the line's: a drag selects over lines.
+            let element = element
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                        if let Some(tab) = this.tab_by_id(id) {
+                            let at = tab.editor.lines.get(index).and_then(|line| line.index_at(window, event.position));
+                            let at = at.unwrap_or(usize::MAX);
+                            tab.editor.press_at(index, at, event.click_count, event.modifiers.shift);
+                            window.focus(&tab.editor.focus, cx);
+                        }
+                        cx.notify();
+                    }),
+                )
+                .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, window, cx| {
+                    let Some(tab) = this.tab_by_id(id) else { return };
+                    let Some(at) = tab.editor.lines.get(index).and_then(|line| line.index_at(window, event.position)) else { return };
+                    if tab.editor.drag_to(index, at, event.dragging()) {
+                        cx.notify();
                     }
-                    cx.notify();
-                }),
-            );
+                }));
             lines = lines.child(element);
         }
         let m = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" };
@@ -1340,6 +1397,34 @@ fn json_row(t: &Theme, width: f32, index: usize, at: At, line: &JsonLine, added:
         _ => div().flex_none().size(px(16.)).into_any_element(),
     };
     let mut actions = div().flex().flex_none().items_center().gap(px(2.)).invisible().group_hover(group.clone(), |s| s.visible());
+    if let Some(path) = &line.time {
+        let (path, value) = (path.clone(), line.raw.clone());
+        actions = actions.child(ui::icon_button("range", "clock", "Show entries around this time…", Tone::Neutral, &t).on_click(cx.listener(
+            move |this, event: &gpui::ClickEvent, window, cx| {
+                // A date has one range, its day; a time asks how far around it.
+                if let Some(day) = lql::day(&path, &value) {
+                    this.set_time_range(&path, &day, cx);
+                    return;
+                }
+                let (path, value) = (path.clone(), value.clone());
+                this.open_menu(
+                    "time-range",
+                    REACHES.iter().map(|(value, label)| Opt::new(*value, *label)).collect(),
+                    240.,
+                    event.position(),
+                    Rc::new(move |this, option, _, cx| {
+                        let range = parse_reach(&option.value).and_then(|(before, after)| lql::span(&path, &value, before, after));
+                        match range {
+                            Some(range) => this.set_time_range(&path, &range, cx),
+                            None => this.toast(Tone::Warning, "Type a span such as 30s, 10m or 2h; -10m is before, +10m after.", cx),
+                        }
+                    }),
+                    window,
+                    cx,
+                );
+            },
+        )));
+    }
     if let Some(filter) = &line.filter {
         let (show, hide) = (filter.clone(), format!("NOT {filter}"));
         actions = actions
@@ -1517,6 +1602,16 @@ mod tests {
 
     #[test]
     fn ranges_are_typed_and_worded() {
+        assert_eq!(parse_reach("±5m"), Some((300, 300)));
+        assert_eq!(parse_reach("30s"), Some((30, 30)));
+        assert_eq!(parse_reach("-10m"), Some((600, 0)));
+        assert_eq!(parse_reach("+2h"), Some((0, 7200)));
+        assert_eq!(parse_reach("later"), None);
+        assert!(REACHES.iter().all(|(value, _)| parse_reach(value).is_some()));
+        assert_eq!(
+            with_range("a=1\nt>=\"x\"\nt<=\"y\"\ntt>=3\n", "t", "t>=\"p\"\nt<=\"q\""),
+            "a=1\ntt>=3\nt>=\"p\"\nt<=\"q\""
+        );
         assert_eq!(parse_span("90m"), Some(5400));
         assert_eq!(parse_span(" 36 H "), Some(129_600));
         assert_eq!(parse_span("45s"), Some(45));
