@@ -17,7 +17,7 @@ use chrono::{DateTime, Local, Utc};
 use gcp_logging_client::{Page, Severity, lql};
 use gpui::{
     AnyElement, Context, Div, ElementId, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ScrollStrategy, SharedString, Stateful,
-    UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
+    UniformListScrollHandle, Window, div, prelude::*, px, relative, uniform_list,
 };
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -241,6 +241,8 @@ pub struct Tab {
     list: UniformListScrollHandle,
     bar: Scrollbar,
     histogram: Vec<(usize, Severity)>,
+    /// The first and the last entry the list shows now, for the timeline's mark.
+    seen: Option<(usize, usize)>,
     facets: Vec<Facet>,
     /// The project's logs, once the select asked for them.
     log_names: Option<Rc<Vec<Opt>>>,
@@ -271,6 +273,7 @@ impl Tab {
             list,
             bar,
             histogram: Vec::new(),
+            seen: None,
             facets: Vec::new(),
             log_names: None,
         }
@@ -1071,7 +1074,7 @@ impl Workspace {
             return None;
         }
         let most = tab.histogram.iter().map(|(count, _)| *count).max().unwrap_or(0).max(1) as f32;
-        let mut bars = div().flex().flex_1().items_end().gap(px(1.)).h(px(26.));
+        let mut bars = div().relative().flex().flex_1().items_end().gap(px(1.)).h(px(26.));
         for (count, worst) in &tab.histogram {
             let color = match worst.tone() {
                 Tone::Error => t.error,
@@ -1085,6 +1088,30 @@ impl Workspace {
             });
         }
         let times = || tab.entries.iter().filter_map(|e| e.time);
+        // The part of the timeline the list shows now: between its first and its last entry.
+        if let (Some((first, last)), Some(from), Some(to)) = (tab.seen, times().min(), times().max()) {
+            let width = (to - from).num_microseconds().unwrap_or(i64::MAX).max(1) as f32;
+            let place = |entry: usize| {
+                let time = tab.entries.get(entry).and_then(|e| e.time)?;
+                Some(((time - from).num_microseconds().unwrap_or(0) as f32 / width).clamp(0., 1.))
+            };
+            if let (Some(a), Some(b)) = (place(first), place(last)) {
+                let (lo, hi) = (a.min(b), a.max(b));
+                bars = bars.child(
+                    div()
+                        .absolute()
+                        .top(px(-2.))
+                        .bottom(px(-2.))
+                        .left(relative(lo))
+                        .w(relative(hi - lo))
+                        .min_w(px(3.))
+                        .rounded(px(2.))
+                        .bg(t.text.opacity(0.10))
+                        .border_1()
+                        .border_color(t.text.opacity(0.45)),
+                );
+            }
+        }
         let edge = |at: Option<DateTime<Utc>>| {
             div().flex_none().font_family(theme::MONO).text_size(px(theme::TINY)).text_color(t.placeholder).child(at.map(|at| clock(at, local)).unwrap_or_default())
         };
@@ -1205,6 +1232,19 @@ impl Workspace {
         // A line of a uniform list is as wide as its content unless it is told its width.
         let width = f32::from(window.viewport_size().width) - if self.sidebar_open { theme::SIDEBAR } else { 0. };
         let local = self.settings.local_time;
+        // What the list shows is marked on the timeline, which was drawn before the list: a
+        // change is drawn in the next frame.
+        if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
+            let entry = |row: usize| match tab.rows.get(row)? {
+                Row::Entry(entry) | Row::Tools(entry) | Row::Json(entry, _) => Some(*entry),
+                Row::More => tab.entries.len().checked_sub(1),
+            };
+            let seen = entry(range.start).zip(entry(range.end.saturating_sub(1).max(range.start)));
+            if seen != tab.seen {
+                tab.seen = seen;
+                cx.notify();
+            }
+        }
         let fields = &self.settings.summary_fields;
         let Some(tab) = self.tabs.iter().find(|tab| tab.id == id) else { return Vec::new() };
         let mut out = Vec::with_capacity(range.len());
