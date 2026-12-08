@@ -1683,6 +1683,8 @@ fn json_row(t: &Theme, width: f32, index: usize, at: At, line: &JsonLine, added:
     }
     if let Some(filter) = &line.filter {
         let (show, hide) = (filter.clone(), format!("NOT {filter}"));
+        // The hint reads as the value does; the query gets the quotes inside it escaped.
+        let filter = filter.replace("\\\"", "\"").replace("\\\\", "\\");
         actions = actions
             .child(
                 ui::icon_button("show", "filter", format!("Show matching entries:  {filter}"), Tone::Neutral, &t)
