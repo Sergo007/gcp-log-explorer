@@ -7,9 +7,9 @@ members = [
     # Cloud Logging as the explorer reads it: projects, entries, logs, the query language.
     "crates/gcp-logging-client",
     # The desktop app (GPUI Fast).
-    "gcp-log-explorer",
+    "app",
 ]
-default-members = ["gcp-log-explorer"]
+default-members = ["app"]
 resolver = "2"
 
 [workspace.package]
@@ -36,10 +36,18 @@ google-cloud-auth = "1.19"
 google-cloud-gax = "1.15"
 
 http = "1"
-tokio = { version = "1.54", default-features = false, features = ["rt-multi-thread", "sync", "time", "process"] }
+tokio = { version = "1.54", default-features = false, features = [
+    "rt-multi-thread",
+    "sync",
+    "time",
+    "process",
+] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
+chrono = { version = "0.4", default-features = false, features = [
+    "clock",
+    "serde",
+] }
 dirs = "5"
 
 [workspace.lints.clippy]
