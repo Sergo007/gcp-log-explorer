@@ -62,7 +62,7 @@ fn main() {
         app::init(cx);
         cx.set_menus(menus());
         let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
-        cx.open_window(
+        let window = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(900.), px(560.))),
@@ -78,9 +78,13 @@ fn main() {
                 ..Default::default()
             },
             |window, cx| cx.new(|cx| app::Workspace::new(window, cx)),
-        )
-        .expect("window");
+        );
         cx.on_window_closed(|cx, _| cx.quit()).detach();
-        cx.activate(true);
+        // The window opens on the next turn of the event loop; the app comes forward once it has.
+        cx.spawn(async move |cx| {
+            window.await.expect("window");
+            cx.update(|cx| cx.activate(true));
+        })
+        .detach();
     });
 }

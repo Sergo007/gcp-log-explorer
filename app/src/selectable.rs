@@ -9,8 +9,8 @@
 
 use gpui::{
     App, Bounds, CursorStyle, DispatchPhase, Element, ElementId, EntityId, FocusHandle, GlobalElementId, Hitbox,
-    HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, SharedString, StyledText, TextLayout, Window, fill, point,
+    HitboxBehavior, Hsla, InspectorElementId, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, Point, SharedString, StyledText, TextLayout, Window, fill, point,
 };
 use std::cell::RefCell;
 
@@ -104,14 +104,6 @@ impl Selectable {
     /// Keeps the cursor the parent sets (a clickable row's pointer) instead of the text cursor.
     pub fn keep_cursor(mut self) -> Self {
         self.ibeam = false;
-        self
-    }
-}
-
-impl IntoElement for Selectable {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
         self
     }
 }

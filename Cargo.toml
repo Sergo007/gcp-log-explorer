@@ -25,9 +25,9 @@ gcp-auth = { path = "crates/gcp-auth" }
 gcp-logging-client = { path = "crates/gcp-logging-client" }
 
 # GPUI Fast (longbridge/gpui-fast): Zed's GPUI with retained views and cached scroll layers, under
-# its own name; pinned to the build trnzt-admin is tested with.
-gpui = { package = "gpui-fast", version = "=0.1.13" }
-gpui_platform = { package = "gpui-fast-platform", version = "=0.1.13" }
+# its own name; pinned to the build gcp-log-explorer and trnzt-admin are tested with.
+gpui = { package = "gpui-fast", version = "=0.1.22" }
+gpui_platform = { package = "gpui-fast-platform", version = "=0.1.22" }
 
 # Google Cloud Client Libraries for Rust (googleapis/google-cloud-rust).
 google-cloud-logging-v2 = "1.15"
