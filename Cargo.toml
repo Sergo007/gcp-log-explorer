@@ -15,7 +15,7 @@ resolver = "2"
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.98"
+rust-version = "1.100"
 license = "UNLICENSED"
 publish = false
 
@@ -30,13 +30,13 @@ gpui = { package = "gpui-fast", version = "=0.1.22" }
 gpui_platform = { package = "gpui-fast-platform", version = "=0.1.22" }
 
 # Google Cloud Client Libraries for Rust (googleapis/google-cloud-rust).
-google-cloud-logging-v2 = "1.15"
+google-cloud-logging-v2 = "1.17"
 google-cloud-resourcemanager-v3 = "1"
-google-cloud-auth = "1.19"
-google-cloud-gax = "1.15"
+google-cloud-auth = "1.20"
+google-cloud-gax = "1.16"
 
 http = "1"
-tokio = { version = "1.54", default-features = false, features = [
+tokio = { version = "1.55", default-features = false, features = [
     "rt-multi-thread",
     "sync",
     "time",
@@ -48,7 +48,7 @@ chrono = { version = "0.4", default-features = false, features = [
     "clock",
     "serde",
 ] }
-dirs = "5"
+dirs = "7"
 
 [workspace.lints.clippy]
 too_many_arguments = "allow"

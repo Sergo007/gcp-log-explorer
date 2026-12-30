@@ -157,8 +157,8 @@ impl CredentialsProvider for Billed {
         })
     }
 
-    async fn universe_domain(&self) -> Option<String> {
-        self.inner.universe_domain().await
+    async fn try_universe_domain(&self) -> Result<Option<String>, CredentialsError> {
+        self.inner.try_universe_domain().await
     }
 }
 
@@ -196,8 +196,8 @@ impl CredentialsProvider for GcloudCli {
         Ok(CacheableResource::New { entity_tag: tag.clone(), data: headers.clone() })
     }
 
-    async fn universe_domain(&self) -> Option<String> {
-        None
+    async fn try_universe_domain(&self) -> Result<Option<String>, CredentialsError> {
+        Ok(None)
     }
 }
 
