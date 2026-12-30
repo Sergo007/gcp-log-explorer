@@ -4,8 +4,8 @@
 
 use crate::theme::Theme;
 use gpui::{
-    App, Bounds, Context, Div, Font, InteractiveElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    Pixels, Point, SharedString, TextRun, Window, black, canvas, div, prelude::*, px,
+    App, Bounds, Context, Div, Font, Hsla, InteractiveElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    Pixels, Point, SharedString, TextAlign, TextRun, Window, black, canvas, div, fill, point, prelude::*, px,
 };
 use std::{cell::RefCell, rc::Rc};
 
@@ -440,6 +440,7 @@ impl LineEdit {
 
     /// What shows: the text before the selection, the selection, the text after, and whether the
     /// caret sits before the selection (otherwise after it). `whole` shows all of it selected.
+    #[cfg(test)]
     fn view(&self, whole: bool) -> (String, String, String, bool) {
         let (lo, hi) = if whole { (0, self.len()) } else { self.range() };
         let end = self.scroll + self.visible;
@@ -529,47 +530,76 @@ pub(crate) fn mouse<T: 'static, E: InteractiveElement>(
 /// What a field draws inside its box: the placeholder while empty, else the text with its
 /// selection and caret. `mask` shows dots.
 pub(crate) fn content(edit: &LineEdit, t: &Theme, focused: bool, mask: bool, placeholder: SharedString) -> Div {
-    let caret = || div().flex_none().w(px(1.5)).h(px(15.)).bg(t.accent);
-    if edit.text.is_empty() {
-        return div()
-            .flex()
-            .items_center()
-            .when(focused, |d| d.child(caret()))
-            .child(div().text_color(t.placeholder).whitespace_nowrap().child(placeholder));
-    }
-    let (before, selected, after, caret_first) = edit.view(false);
-    let text = |s: String| {
-        let s = if mask { "•".repeat(s.chars().count()) } else { s };
-        div().flex_none().whitespace_nowrap().child(s)
+    colored(edit, t, focused, mask, placeholder, &[])
+}
+
+/// [`content`] with the text in colours: `colors` are runs of it, each up to the character it
+/// ends before, in order; what is past the last run has the theme's text colour.
+pub(crate) fn colored(edit: &LineEdit, t: &Theme, focused: bool, mask: bool, placeholder: SharedString, colors: &[(usize, Hsla)]) -> Div {
+    let end = edit.scroll + edit.visible;
+    let place = |at: usize| at.clamp(edit.scroll, end) - edit.scroll;
+    let empty = edit.text.is_empty();
+    // The text that shows, and its runs of one colour, measured in bytes.
+    let mut runs: Vec<(usize, Hsla)> = Vec::new();
+    let text: SharedString = if empty {
+        runs.push((placeholder.len(), t.placeholder));
+        placeholder
+    } else {
+        let mut shown = String::new();
+        let mut run = 0;
+        for (at, c) in edit.text.chars().enumerate().skip(edit.scroll).take(edit.visible) {
+            let c = if mask { '•' } else { c };
+            while run < colors.len() && colors[run].0 <= at {
+                run += 1;
+            }
+            let color = colors.get(run).map_or(t.text, |(_, color)| *color);
+            match runs.last_mut() {
+                Some(last) if last.1 == color => last.0 += c.len_utf8(),
+                _ => runs.push((c.len_utf8(), color)),
+            }
+            shown.push(c);
+        }
+        shown.into()
     };
+    let (lo, hi) = edit.range();
+    let selected = (place(lo), place(hi));
+    let caret = focused.then(|| place(edit.caret));
+    let (selection, accent) = (t.selection, t.accent);
     let area = edit.area.clone();
-    div()
-        .relative()
-        .flex()
-        .items_center()
-        .text_color(t.text)
-        .child(text(before))
-        .when(focused && caret_first, |d| d.child(caret()))
-        .when(!selected.is_empty(), |d| d.child(text(selected).bg(t.selection)))
-        .when(focused && !caret_first, |d| d.child(caret()))
-        .child(text(after))
-        .child(
-            // Records where the text sits and in what font, for the mouse.
-            canvas(
-                move |bounds, window, _| {
-                    let style = window.text_style();
-                    *area.borrow_mut() = Some(Area {
-                        bounds,
-                        font: style.font(),
-                        size: style.font_size.to_pixels(window.rem_size()),
-                        mask,
-                    });
-                },
-                |_, _, _, _| {},
-            )
-            .absolute()
-            .size_full(),
-        )
+    // The line is shaped once and drawn whole, the selection under it and the caret over it:
+    // neither takes room in the text, so a caret that moves does not move the letters.
+    let line = canvas(
+        move |bounds, window, _| {
+            let style = window.text_style();
+            let (font, size) = (style.font(), style.font_size.to_pixels(window.rem_size()));
+            // Where the text sits and in what font, for the mouse.
+            *area.borrow_mut() = Some(Area { bounds, font: font.clone(), size, mask });
+            (font, size)
+        },
+        move |bounds, (font, size), window, cx| {
+            let runs: Vec<TextRun> = runs
+                .iter()
+                .map(|&(len, color)| TextRun { len, font: font.clone(), color, background_color: None, underline: None, strikethrough: None })
+                .collect();
+            let shaped = window.text_system().shape_line(text.clone(), size, &runs, None);
+            let x = |column: usize| {
+                let byte = text.char_indices().nth(column).map_or(text.len(), |(byte, _)| byte);
+                bounds.origin.x + shaped.x_for_index(byte)
+            };
+            let height = size * 1.3;
+            let top = bounds.origin.y + (bounds.size.height - height) / 2.;
+            if !empty && selected.1 > selected.0 {
+                let from = x(selected.0);
+                window.paint_quad(fill(Bounds::new(point(from, top), gpui::size(x(selected.1) - from, height)), selection));
+            }
+            let _ = shaped.paint(point(bounds.origin.x, top), height, TextAlign::Left, None, window, cx);
+            if let Some(column) = caret {
+                let at = if empty { bounds.origin.x } else { x(column) };
+                window.paint_quad(fill(Bounds::new(point(at, top + px(1.)), gpui::size(px(1.5), height - px(2.))), accent));
+            }
+        },
+    );
+    div().w_full().h(px(20.)).child(line.size_full())
 }
 
 #[cfg(test)]

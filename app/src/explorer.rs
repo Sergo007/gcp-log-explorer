@@ -6,7 +6,7 @@
 use crate::app::{Workspace, run};
 use crate::entry::{Entry, JsonLine, Kind, SeverityLook, field_name};
 use crate::line_edit;
-use crate::query_edit::{Did, QueryEdit};
+use crate::query_edit::{self, Did, QueryEdit, Token};
 use crate::scrollbar::Scrollbar;
 use crate::selectable::selectable;
 use crate::settings::SavedTab;
@@ -1029,13 +1029,23 @@ impl Workspace {
             .min_h(px(LINE * 3. + 8.))
             .overflow_y_scroll();
         for (index, line) in tab.editor.lines.iter().enumerate() {
-            // A commented-out line is drawn as a comment.
-            let mut look = t;
-            if line.text().trim_start().starts_with("--") {
-                look.text = t.placeholder;
-            }
+            // The line in the colours the JSON below has: strings, numbers, words, and comments quiet.
+            let colors: Vec<_> = query_edit::tokens(line.text())
+                .into_iter()
+                .map(|(end, token)| {
+                    let color = match token {
+                        Token::Plain => t.text,
+                        Token::Comment => t.placeholder,
+                        Token::Str => t.success,
+                        Token::Num => t.warning,
+                        Token::Word => t.accent,
+                        Token::Op => t.muted,
+                    };
+                    (end, color)
+                })
+                .collect();
             let placeholder = if empty { "Write a query in the Logging query language, e.g.  severity>=ERROR" } else { "" };
-            let content = line_edit::content(line, &look, focused && index == row, false, placeholder.into());
+            let content = line_edit::colored(line, &t, focused && index == row, false, placeholder.into(), &colors);
             let element = div()
                 .id(ElementId::NamedInteger("query-line".into(), index as u64))
                 .flex()

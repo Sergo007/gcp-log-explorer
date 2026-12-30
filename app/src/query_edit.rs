@@ -577,9 +577,88 @@ impl Text {
     }
 }
 
+/// What a piece of a query line is, for its colour.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Token {
+    /// A field path, a function's name, the space between.
+    Plain,
+    Comment,
+    Str,
+    Num,
+    /// `AND`, `OR`, `NOT`, and a value written without quotes (`ERROR`, `true`).
+    Word,
+    /// A comparison, a bracket, the `-` that negates.
+    Op,
+}
+
+/// A query line as runs of one kind each: the kind, and the character the run ends before.
+pub fn tokens(line: &str) -> Vec<(usize, Token)> {
+    let chars: Vec<char> = line.chars().collect();
+    let compares = |c: char| "=!<>:~".contains(c);
+    let mut out: Vec<(usize, Token)> = Vec::new();
+    let mut push = |end: usize, token: Token| match out.last_mut() {
+        Some(last) if last.1 == token => last.0 = end,
+        _ => out.push((end, token)),
+    };
+    // After a comparison comes its value.
+    let mut value = false;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c.is_whitespace() {
+            i += 1;
+            push(i, Token::Plain);
+        } else if c == '-' && chars.get(i + 1) == Some(&'-') {
+            push(chars.len(), Token::Comment);
+            break;
+        } else if c == '"' {
+            i += 1;
+            while i < chars.len() && chars[i] != '"' {
+                i += if chars[i] == '\\' { 2 } else { 1 };
+            }
+            i = (i + 1).min(chars.len());
+            push(i, Token::Str);
+            value = false;
+        } else if matches!(c, '(' | ')' | ',') || (c == '-' && !value) {
+            i += 1;
+            push(i, Token::Op);
+        } else if compares(c) {
+            while i < chars.len() && compares(chars[i]) {
+                i += 1;
+            }
+            push(i, Token::Op);
+            value = true;
+        } else {
+            let from = i;
+            while i < chars.len() && !(chars[i].is_whitespace() || compares(chars[i]) || matches!(chars[i], '"' | '(' | ')' | ',')) {
+                i += 1;
+            }
+            let word: String = chars[from..i].iter().collect();
+            let token = match word.as_str() {
+                "AND" | "OR" | "NOT" => Token::Word,
+                _ if word.parse::<f64>().is_ok() => Token::Num,
+                _ if value => Token::Word,
+                _ => Token::Plain,
+            };
+            push(i, token);
+            value = false;
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_is_split_into_its_tokens() {
+        use Token::*;
+        assert_eq!(tokens(r#"resource.type = "a \" b" -- c"#), [(14, Plain), (15, Op), (16, Plain), (24, Str), (25, Plain), (29, Comment)]);
+        assert_eq!(tokens("severity>=ERROR AND -a.b:5"), [(8, Plain), (10, Op), (15, Word), (16, Plain), (19, Word), (20, Plain), (21, Op), (24, Plain), (25, Op), (26, Num)]);
+        assert_eq!(tokens("  -- x=1"), [(2, Plain), (8, Comment)]);
+        assert_eq!(tokens("x=-5 \"open"), [(1, Plain), (2, Op), (4, Num), (5, Plain), (10, Str)]);
+    }
 
     fn press(edit: &mut Text, key: &str, command: bool, shift: bool) -> Option<String> {
         let mut copied = None;
