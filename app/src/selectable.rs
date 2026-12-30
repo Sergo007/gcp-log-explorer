@@ -310,10 +310,10 @@ mod tests {
 
     #[test]
     fn words_stop_at_spaces_and_punctuation() {
-        let text = "Facility 12 (pcc-athena) saved: a.b@c.io";
-        assert_eq!(&text[word(text, 2).0..word(text, 2).1], "Facility");
+        let text = "Document 12 (web-server) saved: a.b@c.io";
+        assert_eq!(&text[word(text, 2).0..word(text, 2).1], "Document");
         let (lo, hi) = word(text, 15);
-        assert_eq!(&text[lo..hi], "pcc-athena");
+        assert_eq!(&text[lo..hi], "web-server");
         let (lo, hi) = word(text, text.len() - 2);
         assert_eq!(&text[lo..hi], "a.b@c.io");
         assert_eq!(word("", 0), (0, 0));
