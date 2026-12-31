@@ -63,6 +63,6 @@ The full list is in [coming from the Cloud console](docs/cloud-console.md#what-t
   <a href="https://github.com/Sergo007/gcp-log-explorer/issues"><b>Issues</b></a>
 </p>
 
-<sub>Dependencies keep their own licences. The bundled fonts, IBM Plex Sans and Lilex, are under the SIL Open Font License, see [their notices](app/assets/fonts). The icons are from Lucide, under the ISC License.</sub>
+<sub>GCP Log Explorer is released under the [GNU LGPL, version 3](LICENSE). Dependencies keep their own licences. The bundled fonts, IBM Plex Sans and Lilex, are under the SIL Open Font License, see [their notices](app/assets/fonts). The icons are from Lucide, under the ISC License.</sub>
 
 <sub>NOT AN OFFICIAL GOOGLE PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH GOOGLE LLC. Google Cloud is a trademark of Google LLC.</sub>
