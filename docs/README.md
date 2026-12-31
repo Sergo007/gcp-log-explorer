@@ -19,3 +19,4 @@ GCP Log Explorer is a desktop Logs Explorer for Google Cloud Logging. It reads a
 | Guide | What it covers |
 | --- | --- |
 | [Development](development.md) | Building, testing, and how the code is laid out |
+| [Releases](releases.md) | How a release is built and published, versions, and how commit titles become the notes |
