@@ -83,12 +83,12 @@ jobs:
             asset: gcp-log-explorer-linux-x86_64.tar.gz
             binary: gcp-log-explorer
           - name: macos
-            os: macos-15
+            os: macos-26
             asset: gcp-log-explorer-macos-arm64.zip
             binary: gcp-log-explorer
             mac_arch: arm64
           - name: macos-x64
-            os: macos-15
+            os: macos-26
             target: x86_64-apple-darwin
             asset: gcp-log-explorer-macos-x64.zip
             binary: gcp-log-explorer
